@@ -109,6 +109,28 @@ test('Security spec covers all 12 Dirty Dozen cases and firestore.rules has defa
   assert.ok(rulesText.includes('match /errorLogs/{logId}'), 'errorLogs rules must exist');
   assert.ok(rulesText.includes('match /appReleases/{releaseId}'), 'appReleases rules must exist');
   assert.ok(rulesText.includes('isReleaseAdmin()'), 'appReleases writes must require release admin');
+  assert.ok(
+    rulesText.includes('allow list: if isSignedIn();'),
+    'appReleases list rule must allow signed-in release archive inspection',
+  );
+});
+
+test('Emergency Rollback workflow and GitHub Releases publisher are properly configured', () => {
+  const rollbackYml = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/rollback.yml'),
+    'utf8',
+  );
+  assert.ok(rollbackYml.includes('workflow_dispatch:'));
+  assert.ok(rollbackYml.includes('target_ref:'));
+  assert.ok(rollbackYml.includes('gh release create'));
+
+  const ciCdYml = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/ci-cd.yml'),
+    'utf8',
+  );
+  assert.ok(ciCdYml.includes('publish-github-release:'));
+  assert.ok(ciCdYml.includes('--target "$COMMIT_SHA"'));
+  assert.ok(ciCdYml.includes('CSC_IDENTITY_AUTO_DISCOVERY: "false"'));
 });
 
 test('Release version comparator detects newer APK versionCode and semver accurately', () => {

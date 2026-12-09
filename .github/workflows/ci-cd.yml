@@ -157,6 +157,8 @@ jobs:
 
       - name: Package Windows EXE with electron-builder
         shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm install -D electron electron-builder --legacy-peer-deps --no-audit --no-fund
           npx electron-builder --win --config electron-builder.json --publish never
@@ -169,11 +171,15 @@ jobs:
           retention-days: 30
 
   publish-github-release:
-    name: Publish GitHub Release (Triggers In-App Update Alerts)
+    name: Publish GitHub Release (Archive for Updates & Rollback)
     needs: [compute-version, build-android-apk, build-windows-exe]
+    if: >-
+      always() &&
+      needs.compute-version.result == 'success' &&
+      (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success')
     runs-on: ubuntu-latest
     steps:
-      - name: Download APK & EXE artifacts
+      - name: Download available APK & EXE artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -183,12 +189,43 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           TAG="v${VERSION_NAME}"
-          FILES=$(find release-assets -type f \( -name "*.apk" -o -name "*.exe" \))
-          gh release create "$TAG" $FILES \
-            --repo "${{ github.repository }}" \
-            --title "GlassDesk ${TAG}" \
-            --notes "تحديث تلقائي جديد للإصدار ${TAG} (Build ${VERSION_CODE}) — يدعم التحديث المباشر فوق النسخة المثبتة بدون حذف البيانات." \
-            --latest || \
-          gh release upload "$TAG" $FILES --repo "${{ github.repository }}" --clobber
+          ASSETS=()
+          while IFS= read -r -d '' file; do
+            ASSETS+=("$file")
+          done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" \) -print0)
+
+          echo "Publishing release ${TAG} (${#ASSETS[@]} asset(s)) for commit ${COMMIT_SHA}"
+
+          NOTES=$(cat <<EOF
+          ## GlassDesk ${TAG} (Build ${VERSION_CODE})
+
+          - **تحديث مباشر بدون حذف البيانات**: يتم زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`) لتثبيت النسخة فوق السابقة.
+          - **جاهز للرجوع السريع (Rollback)**: تم حفظ هذا الإصدار كوسم دائم \`${TAG}\` للرجوع إليه في أي وقت عبر Workflow **GlassDesk Emergency Rollback**.
+          - **Commit**: \`${COMMIT_SHA}\`
+          EOF
+          )
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            if [ "${#ASSETS[@]}" -gt 0 ]; then
+              gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
+            fi
+          else
+            if [ "${#ASSETS[@]}" -gt 0 ]; then
+              gh release create "$TAG" "${ASSETS[@]}" \
+                --repo "${{ github.repository }}" \
+                --target "$COMMIT_SHA" \
+                --title "GlassDesk ${TAG}" \
+                --notes "$NOTES" \
+                --latest
+            else
+              gh release create "$TAG" \
+                --repo "${{ github.repository }}" \
+                --target "$COMMIT_SHA" \
+                --title "GlassDesk ${TAG}" \
+                --notes "$NOTES" \
+                --latest
+            fi
+          fi

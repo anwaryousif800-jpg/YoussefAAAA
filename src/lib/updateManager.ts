@@ -1,4 +1,14 @@
-import { doc, onSnapshot, serverTimestamp, setDoc, type Unsubscribe } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  type Unsubscribe,
+} from 'firebase/firestore';
 import {
   db,
   handleFirestoreError,
@@ -13,6 +23,7 @@ import {
 } from './appVersion';
 
 export interface AppReleaseInfo {
+  releaseId?: string;
   versionName: string;
   versionCode: number;
   apkDownloadUrl: string;
@@ -52,6 +63,38 @@ export function isValidHttpsUrl(url: string): boolean {
   }
 }
 
+interface GithubReleasePayload {
+  tag_name?: string;
+  body?: string;
+  published_at?: string;
+  html_url?: string;
+  assets?: Array<{ name?: string; browser_download_url?: string }>;
+}
+
+function mapGithubRelease(json: GithubReleasePayload): AppReleaseInfo | null {
+  const rawTag = (json.tag_name || '').trim();
+  if (!rawTag) return null;
+
+  const versionName = rawTag.replace(/^v/i, '');
+  const patchPart = parseInt(versionName.split('.')[2] || '0', 10) || 0;
+  const derivedCode = patchPart >= 100 ? patchPart : 100 + patchPart;
+
+  const assets = Array.isArray(json.assets) ? json.assets : [];
+  const apkAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+  const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+
+  return {
+    releaseId: `gh_${rawTag.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    versionName,
+    versionCode: derivedCode,
+    apkDownloadUrl: apkAsset?.browser_download_url || json.html_url || '',
+    exeDownloadUrl: exeAsset?.browser_download_url || json.html_url || '',
+    releaseNotes: (json.body || 'تحديث جديد لتحسين الأداء والاستقرار بدون حذف بياناتك.').slice(0, 480),
+    source: 'github',
+    publishedAtIso: json.published_at || new Date().toISOString(),
+  };
+}
+
 /**
  * Checks GitHub Releases API for the newest published APK/EXE release.
  */
@@ -63,37 +106,33 @@ export async function checkGithubLatestRelease(repo = getSavedGithubRepo()): Pro
       headers: { Accept: 'application/vnd.github+json' },
     });
     if (!res.ok) return null;
-
-    const json = (await res.json()) as {
-      tag_name?: string;
-      body?: string;
-      published_at?: string;
-      html_url?: string;
-      assets?: Array<{ name?: string; browser_download_url?: string }>;
-    };
-
-    const rawTag = (json.tag_name || '').trim();
-    if (!rawTag) return null;
-
-    const versionName = rawTag.replace(/^v/i, '');
-    const patchPart = parseInt(versionName.split('.')[2] || '0', 10) || 0;
-    const derivedCode = 100 + patchPart;
-
-    const assets = Array.isArray(json.assets) ? json.assets : [];
-    const apkAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
-    const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
-
-    return {
-      versionName,
-      versionCode: derivedCode,
-      apkDownloadUrl: apkAsset?.browser_download_url || json.html_url || '',
-      exeDownloadUrl: exeAsset?.browser_download_url || json.html_url || '',
-      releaseNotes: (json.body || 'تحديث جديد لتحسين الأداء والاستقرار بدون حذف بياناتك.').slice(0, 480),
-      source: 'github',
-      publishedAtIso: json.published_at || new Date().toISOString(),
-    };
+    const json = (await res.json()) as GithubReleasePayload;
+    return mapGithubRelease(json);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Lists up to 15 previous releases from GitHub Releases (used by the Rollback archive).
+ * Note: For private GitHub repositories, unauthenticated browser requests return 404,
+ * so the app seamlessly relies on the Firestore /appReleases archive as well.
+ */
+export async function listGithubReleases(repo = getSavedGithubRepo()): Promise<AppReleaseInfo[]> {
+  if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) return [];
+
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=15`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return [];
+    const list = (await res.json()) as GithubReleasePayload[];
+    if (!Array.isArray(list)) return [];
+    return list
+      .map(mapGithubRelease)
+      .filter((item): item is AppReleaseInfo => item !== null);
+  } catch {
+    return [];
   }
 }
 
@@ -115,6 +154,7 @@ export function subscribeToFirestoreRelease(
       const data = snap.data();
       const updatedMillis = data.updatedAt?.toMillis?.();
       onRelease({
+        releaseId: 'latest',
         versionName: String(data.versionName || '1.0.0'),
         versionCode: Number(data.versionCode || 100),
         apkDownloadUrl: String(data.apkDownloadUrl || ''),
@@ -133,8 +173,45 @@ export function subscribeToFirestoreRelease(
 }
 
 /**
- * Publishes a new app release announcement to Firestore `/appReleases/latest`
- * (strictly enforced by Firestore Rules to RELEASE_ADMIN_EMAIL).
+ * Subscribes in real time to the Firestore `/appReleases` archive so admins and
+ * users can inspect previous versions and trigger a 1-click rollback.
+ */
+export function subscribeToFirestoreReleaseHistory(
+  onHistory: (releases: AppReleaseInfo[]) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'appReleases'), orderBy('updatedAt', 'desc'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: AppReleaseInfo[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data();
+        const updatedMillis = data.updatedAt?.toMillis?.();
+        items.push({
+          releaseId: docSnap.id,
+          versionName: String(data.versionName || '1.0.0'),
+          versionCode: Number(data.versionCode || 100),
+          apkDownloadUrl: String(data.apkDownloadUrl || ''),
+          exeDownloadUrl: String(data.exeDownloadUrl || ''),
+          releaseNotes: String(data.releaseNotes || ''),
+          source: 'firestore',
+          publishedAtIso: updatedMillis
+            ? new Date(updatedMillis).toISOString()
+            : new Date().toISOString(),
+        });
+      });
+      onHistory(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'appReleases');
+    },
+  );
+}
+
+/**
+ * Publishes a new app release announcement to BOTH `/appReleases/latest` (active channel)
+ * AND `/appReleases/rel_<code_ver>` (permanent Rollback archive).
+ * Strictly enforced by Firestore Rules to RELEASE_ADMIN_EMAIL.
  */
 export async function publishAppReleaseToFirestore(params: {
   publisherUid: string;
@@ -154,24 +231,89 @@ export async function publishAppReleaseToFirestore(params: {
   }
 
   const safeCode = Math.max(1, Math.min(999999, Math.round(params.versionCode)));
-  const ref = doc(db, 'appReleases', 'latest');
+  const archiveId = `rel_${safeCode}_${cleanVersionName.replace(/\./g, '_')}`.slice(0, 32);
+
+  const sharedFields = {
+    versionName: cleanVersionName,
+    versionCode: safeCode,
+    apkDownloadUrl: sanitizeString(params.apkDownloadUrl, 500),
+    exeDownloadUrl: sanitizeString(params.exeDownloadUrl, 500),
+    releaseNotes: sanitizeString(
+      params.releaseNotes || 'تحديث جديد متاح الآن بدون حذف البيانات.',
+      500,
+    ),
+    publishedByUid: params.publisherUid,
+    updatedAt: serverTimestamp(),
+  };
 
   try {
-    await setDoc(ref, {
+    await setDoc(doc(db, 'appReleases', 'latest'), {
       releaseId: 'latest',
-      versionName: cleanVersionName,
-      versionCode: safeCode,
-      apkDownloadUrl: sanitizeString(params.apkDownloadUrl, 500),
-      exeDownloadUrl: sanitizeString(params.exeDownloadUrl, 500),
-      releaseNotes: sanitizeString(
-        params.releaseNotes || 'تحديث جديد متاح الآن بدون حذف البيانات.',
-        500,
-      ),
-      publishedByUid: params.publisherUid,
-      updatedAt: serverTimestamp(),
+      ...sharedFields,
+    });
+    await setDoc(doc(db, 'appReleases', archiveId), {
+      releaseId: archiveId,
+      ...sharedFields,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'appReleases/latest');
+  }
+}
+
+/**
+ * Executes an instant in-app Rollback by pointing `/appReleases/latest` back to a
+ * previously archived stable release and broadcasting a rollback notice to all devices.
+ */
+export async function rollbackToFirestoreRelease(params: {
+  publisherUid: string;
+  targetRelease: AppReleaseInfo;
+  highestKnownVersionCode: number;
+  reason?: string;
+}): Promise<{ rolledBackVersionName: string; rolledBackVersionCode: number }> {
+  const nextCode = Math.min(
+    999999,
+    Math.max(APP_VERSION_CODE, params.highestKnownVersionCode, params.targetRelease.versionCode) + 1,
+  );
+  const cleanTargetVersion = sanitizeString(
+    params.targetRelease.versionName.replace(/^v/i, ''),
+    24,
+  );
+  const safeVersionName = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(cleanTargetVersion)
+    ? cleanTargetVersion
+    : '1.0.0';
+  const reasonText = sanitizeString(
+    params.reason?.trim() || 'الرجوع السريع إلى آخر نسخة مستقرة ومعتمدة',
+    180,
+  );
+  const notes = sanitizeString(
+    `[Rollback] تم الرجوع السريع إلى الإصدار المستقر v${safeVersionName} — ${reasonText}`,
+    500,
+  );
+
+  const archiveId = `rb_${nextCode}_${safeVersionName.replace(/\./g, '_')}`.slice(0, 32);
+  const sharedFields = {
+    versionName: safeVersionName,
+    versionCode: nextCode,
+    apkDownloadUrl: sanitizeString(params.targetRelease.apkDownloadUrl, 500),
+    exeDownloadUrl: sanitizeString(params.targetRelease.exeDownloadUrl, 500),
+    releaseNotes: notes,
+    publishedByUid: params.publisherUid,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'appReleases', 'latest'), {
+      releaseId: 'latest',
+      ...sharedFields,
+    });
+    await setDoc(doc(db, 'appReleases', archiveId), {
+      releaseId: archiveId,
+      ...sharedFields,
+    });
+    return { rolledBackVersionName: safeVersionName, rolledBackVersionCode: nextCode };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'appReleases/latest');
+    throw err;
   }
 }
 

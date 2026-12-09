@@ -1,32 +1,37 @@
-# GlassDesk Rollback Playbook (Stage 5: Rollback & Checklist Item 12)
+# خطة الرجوع السريع خلال دقيقة (Stage 5: Rollback Plan)
 
-## هدف خطة الرجوع السريع
-العودة إلى آخر إصدار مستقر خلال أقل من **60 ثانية** بدون فقدان بيانات المستخدمين.
+يوفّر **GlassDesk** ثلاث آليات حقيقية ومتكاملة للرجوع السريع (Rollback) خلال أقل من دقيقة عند اكتشاف أي عطل بعد الإطلاق:
 
-## 1. الرجوع الفوري لإصدار الويب (Web / Cloud Run / Vercel / Firebase Hosting)
-- **في Firebase Hosting**:
-  ```bash
-  firebase hosting:clone <SITE_ID>:<PREVIOUS_RELEASE_ID> <SITE_ID>:live
-  ```
-- **في Vercel**: افتح Deployments -> اختر آخر نسخة خضراء -> اضغط **Instant Rollback**.
-- **في Git + إعادة البناء التلقائي**:
-  ```bash
-  ./scripts/rollback.sh <LAST_GOOD_TAG_OR_COMMIT>
-  ```
+---
 
-## 2. الرجوع الآمن لقواعد Firestore (`firestore.rules`)
-- القواعد محفوظة داخل Git ومفحوصة بـ ESLint في كل Commit.
-- لاستعادة نسخة سابقة من القواعد فوراً:
-  ```bash
-  git checkout <LAST_GOOD_COMMIT> -- firestore.rules
-  npx eslint firestore.rules
-  firebase deploy --only firestore:rules
-  ```
+## 1. الرجوع الآلي بضغطة زر من GitHub Actions (موصى به لملفات APK و EXE)
+1. افتح تبويب **Actions** في المستودع واختر **GlassDesk Emergency Rollback** (`.github/workflows/rollback.yml`).
+2. اضغط **Run workflow** واكتب رقم الإصدار السابق من قسم **Releases** (مثل `v1.0.2` أو `HEAD~1`).
+3. يقوم الـ Workflow تلقائياً بـ:
+   - استعادة ملفات الكود من النسخة المستقرة `v1.0.2` وإنشاء Commit رجوع آمن على `main` بدون مسح تاريخ Git.
+   - فحص TypeScript وقواعد `firestore.rules` وتشغيل الاختبارات تلقائياً.
+   - بناء ملف APK جديد برقم `versionCode` **أعلى من النسخة الحالية** (حتى يقبل أندرويد تثبيت الرجوع فوق النسخة المعطوبة بدون حذف بيانات المستخدم!).
+   - نشر GitHub Release جديد فوراً في قسم **Releases**.
 
-## 3. سياسة تغييرات قاعدة البيانات (Backwards-Compatible Migrations)
-- **لا تحذف أو تغيّر نوع حقل موجود** في نفس الإصدار (استخدم نمط Expand & Contract: أضف الحقل الجديد أولاً مع دعم القديم، ثم أزل القديم في إصدار لاحق).
-- جميع ملفات النسخ الاحتياطي تحمل رقم `schemaVersion: 1` وتوقيع `SHA-256` للتحقق قبل الاسترجاع.
+---
 
-## 4. الرجوع في تطبيقات Android APK و Windows EXE
-- احتفظ بآخر نسختين موقّعتين (`GlassDesk-v1.x.apk` و `GlassDesk-v1.x-x64.exe`) في GitHub Releases.
-- في حال وجود خلل في إصدار جديد على Google Play، أوقف التدرّج (Halt Rollout) فوراً.
+## 2. الرجوع الفوري من داخل التطبيق (أرشيف الإصدارات في Firebase)
+- افتح تبويب **الجاهزية** داخل التطبيق ← قسم **مركز الرجوع السريع وأرشيف الإصدارات (Rollback & Releases)**.
+- اختر أي إصدار سابق مستقر من الأرشيف واضغط **رجوع لهذا الإصدار (Rollback)**.
+- يتم تحديث قناة `/appReleases/latest` فوراً وإرسال إشعار التحديث لجميع الأجهزة للرجوع إلى النسخة المستقرة.
+
+---
+
+## 3. الرجوع اليدوي السريع من الطرفية (CLI)
+```bash
+./scripts/rollback.sh v1.0.2
+# أو للرجوع إلى آخر Commit سابق مباشرة:
+./scripts/rollback.sh HEAD~1
+```
+
+---
+
+## 4. استرجاع قاعدة البيانات (Firestore Backup Restore)
+- افتح تبويب **الجاهزية** ← **النسخ الاحتياطي واختبار الاسترجاع**.
+- ارفع ملف `glassdesk-backup-*.json` الموقّع بـ `SHA-256`.
+- شغّل **اختبار استرجاع تجريبي (Dry-Run)** ثم اضغط **تطبيق الاسترجاع على Firestore**.

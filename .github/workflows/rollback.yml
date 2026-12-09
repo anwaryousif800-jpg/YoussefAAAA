@@ -1,0 +1,163 @@
+name: GlassDesk Emergency Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'الإصدار السابق المطلوب الرجوع إليه (مثال: v1.0.2 أو رقم Commit أو HEAD~1)'
+        required: true
+        default: 'HEAD~1'
+        type: string
+      restore_main_branch:
+        description: 'هل تريد تطبيق الرجوع تلقائياً على فرع main؟ (نعم = commit رجوع آمن على main)'
+        required: false
+        default: true
+        type: boolean
+      reason:
+        description: 'سبب الرجوع السريع (يظهر في ملاحظات الإصدار)'
+        required: false
+        default: 'Emergency rollback to previous stable release'
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  rollback-and-republish:
+    name: Rollback to Stable Release & Build Updatable APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full Git history & tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify target ref and calculate strictly higher rollback versionCode
+        id: meta
+        env:
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          git fetch --tags --force
+          TARGET_SHA=$(git rev-parse --verify "${TARGET_REF}^{commit}")
+          VC=$((500 + ${{ github.run_number }}))
+          VN="1.0.${VC}"
+          SAFE_REF=$(echo "$TARGET_REF" | tr -cd 'a-zA-Z0-9._-')
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VN" >> "$GITHUB_OUTPUT"
+          echo "safe_ref=$SAFE_REF" >> "$GITHUB_OUTPUT"
+          echo "Rolling back to ${TARGET_REF} (${TARGET_SHA}) -> publishing as v${VN} (versionCode=${VC}) so Android updates in-place!"
+
+      - name: Restore code snapshot from target ref (and optionally commit rollback to main)
+        env:
+          TARGET_SHA: ${{ steps.meta.outputs.target_sha }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          RESTORE_MAIN: ${{ inputs.restore_main_branch }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          if [ "$RESTORE_MAIN" = "true" ]; then
+            git config user.name "GlassDesk Rollback Bot"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git checkout main
+            # Replace working tree cleanly with target stable snapshot while preserving git history
+            git rm -rf . >/dev/null 2>&1 || true
+            git checkout "$TARGET_SHA" -- .
+            git commit --allow-empty -m "rollback: restore stable snapshot ${TARGET_REF} (${TARGET_SHA:0:7}) - ${REASON}"
+            git push origin main
+          else
+            git checkout --detach "$TARGET_SHA"
+          fi
+
+      - name: Setup Node.js 22 & Java 21
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Verify TypeScript, Firestore Rules, Tests & Build Rollback Web Bundle
+        env:
+          VITE_APP_VERSION: ${{ steps.meta.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm run lint
+          npx eslint firestore.rules
+          if [ -f tests/glassdesk.test.ts ]; then
+            npx tsx --test tests/glassdesk.test.ts
+          fi
+          npm run build
+
+      - name: Build In-Place Updatable Rollback Android APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps --no-audit --no-fund
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/g" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
+          chmod +x android/gradlew
+
+          mkdir -p release-apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/glassdesk-release.keystore
+            cd android
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file="$(pwd)/app/glassdesk-release.keystore" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}-rollback.apk"
+          else
+            cd android
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "../release-apk/GlassDesk-v${VERSION_NAME}-rollback-debug.apk"
+          fi
+
+      - name: Upload Rollback APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassDesk-Rollback-APK
+          path: release-apk/*.apk
+          retention-days: 30
+
+      - name: Publish Rollback GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          TARGET_REF: ${{ inputs.target_ref }}
+          TARGET_SHA: ${{ steps.meta.outputs.target_sha }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          TAG="v${VERSION_NAME}"
+          APK_FILE=$(find release-apk -type f -name "*.apk" | head -n 1)
+          NOTES=$(cat <<EOF
+          ## 🔄 Rollback Release ${TAG} (Build ${VERSION_CODE})
+
+          - **تم الرجوع إلى النسخة المستقرة**: \`${TARGET_REF}\` (Commit \`${TARGET_SHA}\`)
+          - **السبب**: ${REASON}
+          - **التثبيت بدون حذف البيانات**: يحمل هذا الـ APK رقم \`versionCode=${VERSION_CODE}\` أعلى من السابق، ليقبل أندرويد تثبيته مباشرة فوق النسخة الحالية بدون حذف بياناتك.
+          EOF
+          )
+
+          gh release create "$TAG" "$APK_FILE" \
+            --repo "${{ github.repository }}" \
+            --title "GlassDesk ${TAG} (Rollback ← ${TARGET_REF})" \
+            --notes "$NOTES" \
+            --latest

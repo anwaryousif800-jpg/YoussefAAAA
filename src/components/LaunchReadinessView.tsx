@@ -1,17 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   DatabaseBackup,
+  Download,
+  ExternalLink,
   Eye,
+  History,
   ListChecks,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  APP_VERSION_CODE,
+  APP_VERSION_NAME,
+  RELEASE_ADMIN_EMAIL,
+} from '../lib/appVersion';
 import {
   exportUserBackup,
   restoreUserBackup,
@@ -27,6 +37,14 @@ import {
   subscribeObservability,
 } from '../lib/observability';
 import { rateLimiter } from '../lib/rateLimiter';
+import {
+  getSavedGithubRepo,
+  listGithubReleases,
+  publishAppReleaseToFirestore,
+  rollbackToFirestoreRelease,
+  subscribeToFirestoreReleaseHistory,
+  type AppReleaseInfo,
+} from '../lib/updateManager';
 
 interface StageItem {
   id: 'backlog' | 'review' | 'ci' | 'observability' | 'rollback';
@@ -78,9 +96,9 @@ const FIVE_STAGES: StageItem[] = [
     id: 'rollback',
     title: 'Rollback',
     arTitle: 'الرجوع السريع خلال دقيقة',
-    artifact: 'docs/ROLLBACK.md · scripts/rollback.sh',
+    artifact: '.github/workflows/rollback.yml · scripts/rollback.sh',
     summary:
-      'خطة وسكربت جاهز للعودة فوراً إلى آخر Commit مستقر وإعادة نشر قواعد Firestore مع نسخ احتياطية قابلة للاسترجاع.',
+      'أرشيف كامل للإصدارات السابقة مع رجوع آلي بضغطة زر عبر GitHub Actions (يبني APK جديد برقم أعلى لتثبيته بدون حذف البيانات) + رجوع فوري من داخل التطبيق.',
     icon: <RotateCcw className="w-5 h-5" />,
   },
 ];
@@ -163,7 +181,8 @@ const FIFTEEN_ITEMS: ChecklistItem[] = [
     num: '12',
     group: 'الإطلاق والتشغيل',
     title: 'خطة وسكربت رجوع سريع لآخر نسخة شغالة خلال دقيقة (Rollback)',
-    verification: 'جاهز عبر docs/ROLLBACK.md وسكربت scripts/rollback.sh.',
+    verification:
+      'مفعّل عبر Workflow الرجوع الآلي rollback.yml وأرشيف الإصدارات في Firebase + سكربت scripts/rollback.sh.',
   },
   {
     num: '13',
@@ -213,12 +232,45 @@ export const LaunchReadinessView: React.FC = () => {
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [rateSnapshot, setRateSnapshot] = useState(() => rateLimiter.getSnapshot());
 
+  // Release Archive & Interactive Rollback State
+  const githubRepo = getSavedGithubRepo();
+  const isReleaseAdmin = user?.email?.toLowerCase() === RELEASE_ADMIN_EMAIL.toLowerCase();
+  const [firestoreReleases, setFirestoreReleases] = useState<AppReleaseInfo[]>([]);
+  const [githubReleases, setGithubReleases] = useState<AppReleaseInfo[]>([]);
+  const [loadingReleases, setLoadingReleases] = useState(false);
+  const [rollbackBusyId, setRollbackBusyId] = useState<string | null>(null);
+  const [rollbackReason, setRollbackReason] = useState('');
+  const [rollbackNotice, setRollbackNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+
+  const refreshGithubReleases = useCallback(async () => {
+    setLoadingReleases(true);
+    try {
+      const list = await listGithubReleases(githubRepo);
+      setGithubReleases(list);
+    } finally {
+      setLoadingReleases(false);
+    }
+  }, [githubRepo]);
+
   useEffect(() => {
     return subscribeObservability(() => {
       setLocalEvents(getLocalObservabilityBuffer());
       setRateSnapshot(rateLimiter.getSnapshot());
     });
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const unsub = subscribeToFirestoreReleaseHistory((items) => {
+      setFirestoreReleases(items);
+    });
+    void refreshGithubReleases();
+    return () => {
+      unsub();
+    };
+  }, [user, refreshGithubReleases]);
 
   const toggleCheck = (num: string) => {
     setCheckedMap((prev) => {
@@ -323,6 +375,96 @@ export const LaunchReadinessView: React.FC = () => {
     setRateSnapshot(rateLimiter.getSnapshot());
   };
 
+  const activeLatestRelease = firestoreReleases.find((r) => r.releaseId === 'latest') || null;
+  const archivedReleases: AppReleaseInfo[] = (() => {
+    const seen = new Set<string>();
+    const combined: AppReleaseInfo[] = [];
+    const candidates = [
+      ...firestoreReleases.filter((r) => r.releaseId !== 'latest'),
+      ...githubReleases,
+    ];
+    for (const item of candidates) {
+      const key = `${item.versionName}:${item.versionCode}:${item.source}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(item);
+      }
+    }
+    return combined.sort((a, b) => b.versionCode - a.versionCode);
+  })();
+
+  const highestKnownVersionCode = Math.max(
+    APP_VERSION_CODE,
+    activeLatestRelease?.versionCode || 0,
+    ...archivedReleases.map((r) => r.versionCode),
+  );
+
+  const handleSnapshotCurrentRelease = async () => {
+    if (!user || !isReleaseAdmin) return;
+    setRollbackBusyId('snapshot');
+    setRollbackNotice(null);
+    try {
+      await publishAppReleaseToFirestore({
+        publisherUid: user.uid,
+        versionName: APP_VERSION_NAME,
+        versionCode: APP_VERSION_CODE,
+        apkDownloadUrl: `https://github.com/${githubRepo}/releases`,
+        exeDownloadUrl: `https://github.com/${githubRepo}/releases`,
+        releaseNotes: `نقطة استعادة مستقرة للإصدار v${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}).`,
+      });
+      setRollbackNotice({
+        kind: 'ok',
+        text: `تم حفظ الإصدار الحالي v${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}) كنقطة استعادة مستقرة في أرشيف الرجوع.`,
+      });
+    } catch (err) {
+      const sanitized = recordObservabilityEvent({
+        source: 'firestore',
+        severity: 'error',
+        error: err,
+        context: 'snapshotReleaseForRollback',
+      });
+      setRollbackNotice({
+        kind: 'err',
+        text: `${sanitized.userMessage} (${sanitized.refCode})`,
+      });
+    } finally {
+      setRollbackBusyId(null);
+    }
+  };
+
+  const handleRollbackTo = async (targetRelease: AppReleaseInfo) => {
+    if (!user || !isReleaseAdmin) return;
+    const key = targetRelease.releaseId || `${targetRelease.versionName}_${targetRelease.versionCode}`;
+    setRollbackBusyId(key);
+    setRollbackNotice(null);
+    try {
+      const res = await rollbackToFirestoreRelease({
+        publisherUid: user.uid,
+        targetRelease,
+        highestKnownVersionCode,
+        reason: rollbackReason,
+      });
+      setRollbackReason('');
+      setRollbackNotice({
+        kind: 'ok',
+        text: `تم تفعيل الرجوع السريع (Rollback) إلى الإصدار المستقر v${res.rolledBackVersionName} (Build ${res.rolledBackVersionCode}) وإرسال الإشعار لجميع الأجهزة.`,
+      });
+    } catch (err) {
+      const sanitized = recordObservabilityEvent({
+        source: 'firestore',
+        severity: 'error',
+        error: err,
+        context: 'rollbackToFirestoreRelease',
+      });
+      setRollbackNotice({
+        kind: 'err',
+        text: `${sanitized.userMessage} (${sanitized.refCode})`,
+      });
+    } finally {
+      setRollbackBusyId(null);
+    }
+  };
+
   const mergedLogs = errorLogs.length > 0 ? errorLogs : localEvents;
 
   return (
@@ -404,6 +546,196 @@ export const LaunchReadinessView: React.FC = () => {
             {activeStageObj.artifact}
           </div>
         </div>
+      </section>
+
+      {/* Stage 5 Live Center: Rollback & Previous Releases Archive */}
+      <section className="glass-panel rounded-3xl p-6 md:p-8 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <p className="text-xs text-emerald-300">
+              المرحلة 5 (Rollback) · البند 12 · أرشيف الإصدارات والرجوع السريع
+            </p>
+            <h2 className="font-display text-2xl font-bold text-white flex items-center gap-2.5">
+              <RotateCcw className="w-6 h-6 text-emerald-300 shrink-0" />
+              <span>مركز الرجوع السريع وأرشيف الإصدارات السابقة</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+              كل إصدار يُبنى عبر GitHub Actions يُحفظ تلقائياً داخل قسم <strong className="text-white">Releases</strong> على GitHub مع ملفات الـ APK والـ EXE كوسم دائم (مثل <span className="font-mono-tabular text-sky-300">v1.0.3</span>). لو ظهر أي عطل في نسخة جديدة، يمكنك الرجوع لأي نسخة سابقة خلال دقيقة سواء من هنا فوراً أو عبر Workflow الرجوع الآلي على GitHub.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <a
+              href={`https://github.com/${githubRepo}/actions/workflows/rollback.yml`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[44px] whitespace-nowrap transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>تشغيل Rollback آلي على GitHub</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <a
+              href={`https://github.com/${githubRepo}/releases`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs min-h-[44px] whitespace-nowrap transition-colors"
+            >
+              <History className="w-4 h-4 text-sky-300" />
+              <span>فتح GitHub Releases</span>
+              <ExternalLink className="w-3.5 h-3.5 text-slate-300" />
+            </a>
+            <button
+              type="button"
+              onClick={() => void refreshGithubReleases()}
+              disabled={loadingReleases}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-100 min-h-[44px] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingReleases ? 'animate-spin' : ''}`} />
+              <span>تحديث</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Active Production Pointer + Private Repo Info */}
+        <div className="py-4 border-y border-white/10 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span>
+              النسخة المثبّتة هنا:{' '}
+              <strong className="font-mono-tabular text-white">
+                v{APP_VERSION_NAME} (Build {APP_VERSION_CODE})
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              الإصدار النشط على السيرفر:{' '}
+              <strong className="font-mono-tabular text-emerald-300">
+                {activeLatestRelease
+                  ? `v${activeLatestRelease.versionName} (Build ${activeLatestRelease.versionCode})`
+                  : 'لم يُنشر بعد في Firebase'}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              عدد الإصدارات في الأرشيف:{' '}
+              <strong className="font-mono-tabular text-sky-300">{archivedReleases.length}</strong>
+            </span>
+          </div>
+
+          {isReleaseAdmin && (
+            <button
+              type="button"
+              disabled={rollbackBusyId !== null}
+              onClick={() => void handleSnapshotCurrentRelease()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-sky-200 min-h-[40px] cursor-pointer disabled:opacity-50"
+            >
+              <BookmarkPlus className="w-4 h-4" />
+              <span>حفظ الإصدار الحالي كنقطة استعادة</span>
+            </button>
+          )}
+        </div>
+
+        {isReleaseAdmin && (
+          <div className="space-y-1.5">
+            <label htmlFor="rollback-reason-input" className="block text-xs text-slate-300">
+              سبب الرجوع (اختياري — يُكتب في سجل الرجوع عند الضغط على «رجوع لهذا الإصدار»)
+            </label>
+            <input
+              id="rollback-reason-input"
+              type="text"
+              value={rollbackReason}
+              onChange={(e) => setRollbackReason(e.target.value)}
+              placeholder="مثال: الرجوع للنسخة المستقرة قبل التعديل الأخير"
+              className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 min-h-[44px]"
+            />
+          </div>
+        )}
+
+        {rollbackNotice && (
+          <div
+            className={`rounded-2xl px-4 py-3 text-xs leading-relaxed border ${
+              rollbackNotice.kind === 'ok'
+                ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100'
+                : 'bg-rose-500/15 border-rose-400/35 text-rose-100'
+            }`}
+          >
+            {rollbackNotice.text}
+          </div>
+        )}
+
+        {/* Archived Releases List */}
+        {archivedReleases.length === 0 ? (
+          <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-5 space-y-2 text-xs text-slate-300 leading-relaxed">
+            <p className="font-semibold text-white">
+              لا توجد إصدارات مسجّلة في الأرشيف بعد — كيف تمتلئ تلقائياً؟
+            </p>
+            <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
+              <li>
+                بمجرد رفع هذا التحديث إلى GitHub، سيقوم مسار <span className="font-mono-tabular text-sky-300">GlassDesk Build &amp; Release</span> بنشر كل إصدار تلقائياً في قسم <strong className="text-white">Releases</strong> على GitHub مع ملف الـ APK و EXE (حتى لو فشل بناء إحدى المنصتين).
+              </li>
+              <li>
+                بما أن مستودعك <strong className="text-white">Private</strong>، لا يظهر GitHub Releases تلقائياً بدون تسجيل دخول GitHub؛ لذلك يمكنك حفظ كل نسخة هنا داخل أرشيف Firebase بالضغط على <strong className="text-sky-200">«حفظ الإصدار الحالي كنقطة استعادة»</strong> أو من تبويب <strong className="text-white">APK و EXE</strong> لتبقى متاحة للرجوع الفوري من الموبايل في أي لحظة.
+              </li>
+            </ol>
+          </div>
+        ) : (
+          <ul className="divide-y divide-white/10">
+            {archivedReleases.map((rel) => {
+              const itemKey = rel.releaseId || `${rel.versionName}_${rel.versionCode}`;
+              const isBusy = rollbackBusyId === itemKey;
+              const downloadUrl = rel.apkDownloadUrl || rel.exeDownloadUrl;
+              const hasSafeUrl = downloadUrl.startsWith('https://');
+              return (
+                <li
+                  key={itemKey}
+                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-sm">
+                      <span className="font-mono-tabular font-bold text-white">
+                        v{rel.versionName}
+                      </span>
+                      <span className="text-xs font-mono-tabular text-sky-300">
+                        · Build {rel.versionCode}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        · {rel.source === 'firestore' ? 'أرشيف Firebase' : 'GitHub Releases'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed break-words">
+                      {rel.releaseNotes || 'نسخة أرشيفية جاهزة للتحميل والرجوع السريع.'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {hasSafeUrl && (
+                      <a
+                        href={downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-100 min-h-[40px] whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>تحميل</span>
+                      </a>
+                    )}
+                    {isReleaseAdmin && (
+                      <button
+                        type="button"
+                        disabled={rollbackBusyId !== null}
+                        onClick={() => void handleRollbackTo(rel)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/35 text-xs font-semibold text-amber-200 min-h-[40px] whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
+                        <span>{isBusy ? 'جاري الرجوع...' : 'رجوع لهذا الإصدار'}</span>
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       {/* Live Operational Controls: Backup/Restore (Item 15) + Observability & Rate Limiter (Items 11 & 13) */}

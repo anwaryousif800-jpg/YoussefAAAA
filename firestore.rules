@@ -388,10 +388,10 @@ service cloud.firestore {
         && existing().ownerUid == request.auth.uid;
     }
 
-    // 9. Collection: /appReleases/{releaseId} (Public App Update Metadata — Admin-Write Only)
+    // 9. Collection: /appReleases/{releaseId} (Public App Update & Rollback Archive — Admin-Write Only)
     match /appReleases/{releaseId} {
       allow get: if isSignedIn() && isValidId(releaseId);
-      allow list: if false;
+      allow list: if isSignedIn();
       allow create: if isReleaseAdmin()
         && isValidId(releaseId)
         && isValidAppRelease(incoming(), releaseId)
