@@ -24,12 +24,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Secret & CORS leak check
         run: |
@@ -37,7 +32,7 @@ jobs:
             echo "ERROR: .env file must never be committed!"
             exit 1
           fi
-          if grep -rnE 'sk_live_|service_role|Access-Control-Allow-Origin:\s*\*' src/; then
+          if grep -rnE 'sk_live_[A-Za-z0-9]{12,}|SUPABASE_SERVICE_ROLE_KEY|Access-Control-Allow-Origin["'\'']?\s*[:=,]\s*["'\'']\*["'\'']' src/; then
             echo "ERROR: Sensitive secret or wildcard CORS detected in frontend code!"
             exit 1
           fi

@@ -22,12 +22,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Production Web build
         run: npm run build
@@ -60,16 +55,12 @@ jobs:
 
       - name: Install dependencies & build web assets
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
       - name: Sync Capacitor & assemble Android APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --no-audit --no-fund
+          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps --no-audit --no-fund
           if [ ! -d android ]; then
             npx cap add android
           fi
@@ -100,18 +91,14 @@ jobs:
       - name: Install dependencies & build web assets
         shell: pwsh
         run: |
-          if (Test-Path package-lock.json) {
-            npm ci
-          } else {
-            npm install --no-audit --no-fund
-          }
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
       - name: Package Windows EXE with electron-builder
         shell: pwsh
         run: |
-          npm install -D electron electron-builder --no-audit --no-fund
-          npx electron-builder --win --config electron-builder.json
+          npm install -D electron electron-builder --legacy-peer-deps --no-audit --no-fund
+          npx electron-builder --win --config electron-builder.json --publish never
 
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4

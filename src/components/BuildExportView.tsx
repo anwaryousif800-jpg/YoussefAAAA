@@ -30,14 +30,13 @@ npx electron electron/main.cjs
 # 4. تصدير ملف التثبيت GlassDesk-Setup.exe وملف Portable .exe
 npx electron-builder --win --config electron-builder.json`;
 
-const CAPACITOR_CONFIG_PREVIEW = `const config = {
-  appId: 'com.glassdesk.remote',
-  appName: 'GlassDesk',
-  webDir: 'dist',
-  server: { androidScheme: 'https', cleartext: false },
-  android: { captureInput: true }
-};
-export default config;`;
+const CAPACITOR_CONFIG_PREVIEW = `{
+  "appId": "com.glassdesk.remote",
+  "appName": "GlassDesk",
+  "webDir": "dist",
+  "server": { "androidScheme": "https", "cleartext": false },
+  "android": { "captureInput": true }
+}`;
 
 const ELECTRON_BUILDER_PREVIEW = `{
   "appId": "com.glassdesk.remote.desktop",
@@ -189,11 +188,11 @@ export const BuildExportView: React.FC = () => {
             <div className="lg:col-span-5 space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold text-white font-mono-tabular">
-                  capacitor.config.ts
+                  capacitor.config.json
                 </span>
                 <button
                   type="button"
-                  onClick={() => downloadFile('capacitor.config.ts', CAPACITOR_CONFIG_PREVIEW)}
+                  onClick={() => downloadFile('capacitor.config.json', CAPACITOR_CONFIG_PREVIEW)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white min-h-[36px] cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -211,7 +210,7 @@ export const BuildExportView: React.FC = () => {
                   الملفات المضمنة بالفعل في الكود المصدري:
                 </p>
                 <p className="font-mono-tabular text-slate-200">
-                  capacitor.config.ts · native/android/GlassDeskRemotePlugin.kt · src/lib/nativeBridge.ts
+                  capacitor.config.json · native/android/GlassDeskRemotePlugin.kt · src/lib/nativeBridge.ts
                 </p>
               </div>
             </div>
