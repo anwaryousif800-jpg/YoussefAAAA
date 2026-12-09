@@ -59,10 +59,10 @@ const FIVE_STAGES: StageItem[] = [
   {
     id: 'ci',
     title: 'Tests CI/CD',
-    arTitle: 'الاختبارات والنشر الآلي',
-    artifact: 'tests/glassdesk.test.ts · .github/workflows/ci-cd.yml',
+    arTitle: 'فحص الكود والبناء الآلي',
+    artifact: 'code-check.yml · ci-cd.yml · tests/glassdesk.test.ts',
     summary:
-      'اختبارات آلية للـ Rate Limiter و Idempotency و SHA-256 Backup، مع GitHub Actions لفحص القواعد وبناء Web و APK و EXE.',
+      'مسار مستقل لفحص الكود والأمان والقواعد والاختبارات (Code Check)، ومسار منفصل لبناء نسخ Web و Android APK و Windows EXE.',
     icon: <CheckCircle2 className="w-5 h-5" />,
   },
   {

@@ -1,14 +1,16 @@
-name: GlassDesk CI/CD Pipeline
+name: GlassDesk Build & Release (Web, APK, EXE)
 
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  quality-and-security:
-    name: Typecheck, Unit Tests, Firestore Rules Audit & Build
+  build-web:
+    name: Build Web Bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -18,30 +20,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install dependencies
-        run: npm ci
-
-      - name: Secret leak guard (Checklist Item 05 & 06)
         run: |
-          if git ls-files --error-unmatch .env 2>/dev/null; then
-            echo "ERROR: .env file must never be committed!"
-            exit 1
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
           fi
-          if grep -rnE 'sk_live_|service_role|Access-Control-Allow-Origin:\s*\*' src/; then
-            echo "ERROR: Sensitive secret or wildcard CORS detected in frontend code!"
-            exit 1
-          fi
-
-      - name: TypeScript typecheck
-        run: npm run lint
-
-      - name: Firestore security rules ESLint audit (Checklist Item 01)
-        run: npx eslint firestore.rules
-
-      - name: Automated unit & security tests
-        run: npx tsx --test tests/glassdesk.test.ts
 
       - name: Production Web build
         run: npm run build
@@ -54,49 +40,82 @@ jobs:
           retention-days: 14
 
   build-android-apk:
-    name: Build Capacitor Android Debug APK
-    needs: quality-and-security
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Build Capacitor Android APK
+    needs: build-web
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - uses: actions/setup-java@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-      - run: npm ci && npm run build
-      - name: Sync Capacitor & assemble APK
+
+      - name: Install dependencies & build web assets
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap add android || true
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+
+      - name: Sync Capacitor & assemble Android APK
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/android --no-audit --no-fund
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
           npx cap sync android
+          chmod +x android/gradlew
           cd android && ./gradlew assembleDebug
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Android-APK
           path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
 
   build-windows-exe:
     name: Build Electron Windows EXE
-    needs: quality-and-security
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-web
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci && npm run build
-      - name: Package Windows EXE with electron-builder
+
+      - name: Install dependencies & build web assets
+        shell: pwsh
         run: |
-          npm install -D electron electron-builder
+          if (Test-Path package-lock.json) {
+            npm ci
+          } else {
+            npm install --no-audit --no-fund
+          }
+          npm run build
+
+      - name: Package Windows EXE with electron-builder
+        shell: pwsh
+        run: |
+          npm install -D electron electron-builder --no-audit --no-fund
           npx electron-builder --win --config electron-builder.json
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Windows-EXE
           path: release/*.exe
+          retention-days: 14

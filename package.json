@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "glassdesk",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "GlassDesk cross-platform glassmorphic remote desktop and P2P file transfer",
+  "author": "GlassDesk",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -10,7 +12,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test tests/glassdesk.test.ts",
-    "test:rules": "eslint firestore.rules"
+    "test:rules": "eslint firestore.rules",
+    "check": "npm run lint && npm run test:rules && npm test && npm run build"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -1,0 +1,55 @@
+name: Code Check & Security Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  code-check:
+    name: Typecheck, Security Scan, Rules Audit & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Secret & CORS leak check
+        run: |
+          if git ls-files --error-unmatch .env 2>/dev/null; then
+            echo "ERROR: .env file must never be committed!"
+            exit 1
+          fi
+          if grep -rnE 'sk_live_|service_role|Access-Control-Allow-Origin:\s*\*' src/; then
+            echo "ERROR: Sensitive secret or wildcard CORS detected in frontend code!"
+            exit 1
+          fi
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Firestore security rules ESLint audit
+        run: npm run test:rules
+
+      - name: Automated unit & security tests
+        run: npm test
+
+      - name: Verify production build
+        run: npm run build
