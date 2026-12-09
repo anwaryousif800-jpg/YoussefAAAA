@@ -1,0 +1,366 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // 3. Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 200
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDevice(data, deviceId) {
+      return data.keys().hasAll([
+          'deviceId', 'ownerUid', 'name', 'platform',
+          'pairingCode', 'status', 'screenResolution', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId', 'ownerUid', 'name', 'platform',
+          'pairingCode', 'status', 'screenResolution', 'createdAt', 'updatedAt'
+        ])
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 64 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.deviceId == deviceId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.platform is string && data.platform in ['android', 'windows', 'web']
+        && data.pairingCode is string && data.pairingCode.size() >= 6 && data.pairingCode.size() <= 16 && data.pairingCode.matches('^[0-9\\-]+$')
+        && data.status is string && data.status in ['online', 'busy', 'offline']
+        && data.screenResolution is string && data.screenResolution.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRemoteSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'hostUid', 'hostDeviceId', 'hostDeviceName', 'hostPlatform',
+          'viewerUid', 'viewerDeviceId', 'viewerDeviceName', 'status',
+          'offerSdp', 'answerSdp', 'allowControl', 'allowFiles', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'hostUid', 'hostDeviceId', 'hostDeviceName', 'hostPlatform',
+          'viewerUid', 'viewerDeviceId', 'viewerDeviceName', 'status',
+          'offerSdp', 'answerSdp', 'allowControl', 'allowFiles', 'createdAt', 'updatedAt'
+        ])
+        && data.sessionId is string && data.sessionId.size() >= 6 && data.sessionId.size() <= 64 && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sessionId == sessionId
+        && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 && data.hostUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostDeviceId is string && data.hostDeviceId.size() >= 1 && data.hostDeviceId.size() <= 64 && data.hostDeviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostDeviceName is string && data.hostDeviceName.size() >= 1 && data.hostDeviceName.size() <= 80
+        && data.hostPlatform is string && data.hostPlatform in ['android', 'windows', 'web']
+        && data.viewerUid is string && data.viewerUid.size() <= 128
+        && data.viewerDeviceId is string && data.viewerDeviceId.size() <= 64
+        && data.viewerDeviceName is string && data.viewerDeviceName.size() <= 80
+        && data.status is string && data.status in ['waiting', 'connecting', 'connected', 'ended']
+        && data.offerSdp is string && data.offerSdp.size() <= 65000
+        && data.answerSdp is string && data.answerSdp.size() <= 65000
+        && data.allowControl is bool
+        && data.allowFiles is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIceCandidate(data) {
+      return data.keys().hasAll(['senderUid', 'role', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.keys().hasOnly(['senderUid', 'role', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 && data.senderUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.senderUid == request.auth.uid
+        && data.role is string && data.role in ['host', 'viewer']
+        && data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2048
+        && data.sdpMid is string && data.sdpMid.size() <= 64
+        && data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFileTransferRecord(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'sessionId', 'fileName', 'fileSize',
+          'mimeType', 'direction', 'peerDeviceName', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'sessionId', 'fileName', 'fileSize',
+          'mimeType', 'direction', 'peerDeviceName', 'status', 'createdAt'
+        ])
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64 && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 10737418240
+        && data.mimeType is string && data.mimeType.size() <= 120
+        && data.direction is string && data.direction in ['sent', 'received']
+        && data.peerDeviceName is string && data.peerDeviceName.size() >= 1 && data.peerDeviceName.size() <= 80
+        && data.status is string && data.status in ['completed', 'failed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidErrorLog(data, logId) {
+      return data.keys().hasAll([
+          'logId', 'ownerUid', 'refCode', 'severity',
+          'source', 'message', 'platform', 'appVersion', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId', 'ownerUid', 'refCode', 'severity',
+          'source', 'message', 'platform', 'appVersion', 'createdAt'
+        ])
+        && data.logId is string && data.logId.size() >= 1 && data.logId.size() <= 64 && data.logId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.logId == logId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.refCode is string && data.refCode.size() >= 4 && data.refCode.size() <= 24 && data.refCode.matches('^ERR-[A-F0-9]+$')
+        && data.severity is string && data.severity in ['error', 'warn', 'info']
+        && data.source is string && data.source in ['runtime', 'react_boundary', 'firestore', 'webrtc', 'auth', 'backup']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 320
+        && data.platform is string && data.platform in ['android', 'windows', 'web']
+        && data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 24
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection: /users/{userId} (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 5. Collection: /devices/{deviceId} (User-owned remote endpoints)
+    match /devices/{deviceId} {
+      allow get: if isSignedIn()
+        && isValidId(deviceId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(deviceId)
+        && isValidDevice(incoming(), deviceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(deviceId)
+        && isValidDevice(incoming(), deviceId)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Presence / Resolution
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'screenResolution', 'updatedAt']) ||
+          // Action: Rename Device
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          // Action: Sync Heartbeat & Metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'screenResolution', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(deviceId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // 6. Collection: /sessions/{sessionId} (WebRTC Signaling & Control Sessions)
+    match /sessions/{sessionId} {
+      allow get: if isSignedIn()
+        && isValidId(sessionId)
+        && (
+          existing().hostUid == request.auth.uid
+          || existing().viewerUid == request.auth.uid
+          || existing().status == 'waiting'
+        );
+      allow list: if isSignedIn()
+        && (
+          existing().hostUid == request.auth.uid
+          || existing().viewerUid == request.auth.uid
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidRemoteSession(incoming(), sessionId)
+        && incoming().hostUid == request.auth.uid
+        && incoming().viewerUid == ''
+        && incoming().viewerDeviceId == ''
+        && incoming().viewerDeviceName == ''
+        && incoming().status == 'waiting'
+        && incoming().answerSdp == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/devices/$(incoming().hostDeviceId))
+        && get(/databases/$(database)/documents/devices/$(incoming().hostDeviceId)).data.ownerUid == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidRemoteSession(incoming(), sessionId)
+        && existing().status != 'ended'
+        && incoming().sessionId == existing().sessionId
+        && incoming().hostUid == existing().hostUid
+        && incoming().hostDeviceId == existing().hostDeviceId
+        && incoming().hostDeviceName == existing().hostDeviceName
+        && incoming().hostPlatform == existing().hostPlatform
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Viewer Joins Waiting Session (Red-Team Hardened ID Validation)
+          (
+            existing().status == 'waiting'
+            && existing().viewerUid == ''
+            && incoming().viewerUid == request.auth.uid
+            && isValidId(incoming().viewerUid)
+            && isValidId(incoming().viewerDeviceId)
+            && incoming().viewerDeviceName.size() >= 1
+            && incoming().status == 'connecting'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewerUid', 'viewerDeviceId', 'viewerDeviceName', 'status', 'answerSdp', 'updatedAt'])
+          ) ||
+          // Action 2: Host Publishes/Refreshes Offer or Permissions
+          (
+            existing().hostUid == request.auth.uid
+            && incoming().viewerUid == existing().viewerUid
+            && incoming().status in ['waiting', 'connecting', 'connected']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'allowControl', 'allowFiles', 'status', 'updatedAt'])
+          ) ||
+          // Action 3: Viewer Publishes Answer SDP or Marks Connected
+          (
+            existing().viewerUid == request.auth.uid
+            && incoming().viewerUid == existing().viewerUid
+            && incoming().status in ['connecting', 'connected']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt'])
+          ) ||
+          // Action 4: Host or Viewer Ends Session (Terminal State)
+          (
+            (existing().hostUid == request.auth.uid || existing().viewerUid == request.auth.uid)
+            && incoming().viewerUid == existing().viewerUid
+            && incoming().status == 'ended'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(sessionId)
+        && existing().hostUid == request.auth.uid;
+
+      // 6b. Subcollection: /sessions/{sessionId}/candidates/{candidateId} (Master Gate)
+      match /candidates/{candidateId} {
+        allow get: if isSignedIn()
+          && isValidId(sessionId)
+          && isValidId(candidateId)
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && (
+            get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid
+            || get(/databases/$(database)/documents/sessions/$(sessionId)).data.viewerUid == request.auth.uid
+          );
+        allow list: if isSignedIn()
+          && isValidId(sessionId)
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && (
+            get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid
+            || get(/databases/$(database)/documents/sessions/$(sessionId)).data.viewerUid == request.auth.uid
+          );
+        allow create: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(candidateId)
+          && isValidIceCandidate(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status != 'ended'
+          && (
+            (
+              incoming().role == 'host'
+              && get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid
+            ) || (
+              incoming().role == 'viewer'
+              && get(/databases/$(database)/documents/sessions/$(sessionId)).data.viewerUid == request.auth.uid
+            )
+          );
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(candidateId)
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid;
+      }
+    }
+
+    // 7. Collection: /transfers/{transferId} (File Transfer Audit History)
+    match /transfers/{transferId} {
+      allow get: if isSignedIn()
+        && isValidId(transferId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(transferId)
+        && isValidFileTransferRecord(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/sessions/$(incoming().sessionId))
+        && (
+          get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.hostUid == request.auth.uid
+          || get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.viewerUid == request.auth.uid
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(transferId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // 8. Collection: /errorLogs/{logId} (Observability & Crash Telemetry — Owner-Only)
+    match /errorLogs/{logId} {
+      allow get: if isSignedIn()
+        && isValidId(logId)
+        && existing().ownerUid == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidErrorLog(incoming(), logId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(logId)
+        && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

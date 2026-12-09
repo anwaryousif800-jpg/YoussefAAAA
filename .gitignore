@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+release/
+.DS_Store
+*.log
+.env*
+!.env.example
+# Android & Capacitor secrets / build artifacts
+*.keystore
+*.jks
+google-services.json
+local.properties
+android/app/build/
+# User exported database backups
+glassdesk-backup-*.json

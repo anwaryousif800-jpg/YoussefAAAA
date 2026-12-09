@@ -1,0 +1,517 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  BLUEPRINT_LIMITS,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  sanitizeId,
+  sanitizeString,
+} from '../lib/firebase';
+import {
+  detectDefaultDeviceName,
+  detectPlatform,
+  detectRuntime,
+  getOrCreateLocalDeviceIdentity,
+  getScreenResolutionLabel,
+} from '../lib/nativeBridge';
+import { idempotencyGuard, rateLimiter } from '../lib/rateLimiter';
+import { recordObservabilityEvent, type ObservabilityEvent } from '../lib/observability';
+import type {
+  DeviceRecord,
+  FileTransferRecord,
+  PlatformType,
+  RemoteSessionRecord,
+} from '../types/remote';
+
+interface AuthContextValue {
+  user: User | null;
+  authReady: boolean;
+  authLoading: boolean;
+  authError: string | null;
+  signInWithGoogle: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  localDevice: {
+    deviceId: string;
+    pairingCode: string;
+    name: string;
+    platform: PlatformType;
+    runtime: 'capacitor-android' | 'electron-windows' | 'web';
+    screenResolution: string;
+  };
+  devices: DeviceRecord[];
+  devicesLoading: boolean;
+  activeSessions: RemoteSessionRecord[];
+  transfers: FileTransferRecord[];
+  transfersLoading: boolean;
+  errorLogs: ObservabilityEvent[];
+  renameDevice: (deviceId: string, newName: string) => Promise<void>;
+  removeDevice: (deviceId: string) => Promise<void>;
+  setLocalDeviceStatus: (status: 'online' | 'busy' | 'offline') => Promise<void>;
+  logCompletedTransfer: (entry: {
+    sessionId: string;
+    fileName: string;
+    fileSize: number;
+    mimeType: string;
+    direction: 'sent' | 'received';
+    peerDeviceName: string;
+  }) => Promise<void>;
+  deleteTransferLog: (transferId: string) => Promise<void>;
+  deleteErrorLog: (logId: string) => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [activeSessions, setActiveSessions] = useState<RemoteSessionRecord[]>([]);
+  const [transfers, setTransfers] = useState<FileTransferRecord[]>([]);
+  const [transfersLoading, setTransfersLoading] = useState(true);
+  const [errorLogs, setErrorLogs] = useState<ObservabilityEvent[]>([]);
+
+  const localIdentity = useMemo(() => getOrCreateLocalDeviceIdentity(), []);
+  const platform = useMemo(() => detectPlatform(), []);
+  const runtime = useMemo(() => detectRuntime(), []);
+  const [localDeviceName, setLocalDeviceName] = useState<string>(() => {
+    const saved = localStorage.getItem('glassdesk_device_name_v1');
+    return saved && saved.trim() ? saved.trim() : detectDefaultDeviceName();
+  });
+  const screenResolution = useMemo(() => getScreenResolutionLabel(), []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Sync UserProfile & register local device in Firestore once signed in
+  useEffect(() => {
+    if (!authReady || !user) {
+      setDevices([]);
+      setActiveSessions([]);
+      setTransfers([]);
+      setErrorLogs([]);
+      setDevicesLoading(false);
+      setTransfersLoading(false);
+      return;
+    }
+
+    const uid = user.uid;
+
+    const bootstrapUserAndDevice = async () => {
+      // 1. Sync /users/{uid}
+      const userRef = doc(db, 'users', uid);
+      try {
+        const existingUser = await getDoc(userRef);
+        const safeDisplayName = sanitizeString(
+          user.displayName || 'مستخدم GlassDesk',
+          BLUEPRINT_LIMITS.DISPLAY_NAME_MAX,
+        );
+        const safeEmail = sanitizeString(user.email || '', BLUEPRINT_LIMITS.EMAIL_MAX);
+        const safePhoto = sanitizeString(user.photoURL || '', BLUEPRINT_LIMITS.PHOTO_URL_MAX);
+
+        if (!existingUser.exists()) {
+          await setDoc(userRef, {
+            uid,
+            displayName: safeDisplayName,
+            email: safeEmail,
+            photoURL: safePhoto,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(userRef, {
+            displayName: safeDisplayName,
+            email: safeEmail,
+            photoURL: safePhoto,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+      }
+
+      // 2. Register or update local /devices/{deviceId}
+      const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+      const devRef = doc(db, 'devices', devId);
+      try {
+        const existingDev = await getDoc(devRef);
+        if (!existingDev.exists()) {
+          await setDoc(devRef, {
+            deviceId: devId,
+            ownerUid: uid,
+            name: sanitizeString(localDeviceName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX),
+            platform,
+            pairingCode: localIdentity.pairingCode,
+            status: 'online',
+            screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const data = existingDev.data() as DeviceRecord;
+          if (data.name) {
+            setLocalDeviceName(data.name);
+            localStorage.setItem('glassdesk_device_name_v1', data.name);
+          }
+          await updateDoc(devRef, {
+            status: 'online',
+            screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `devices/${devId}`);
+      }
+    };
+
+    void bootstrapUserAndDevice();
+
+    // Mark offline best-effort on unload
+    const handleBeforeUnload = () => {
+      const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+      void updateDoc(doc(db, 'devices', devId), {
+        status: 'offline',
+        screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    // 3. Subscribe to user's devices
+    setDevicesLoading(true);
+    const devicesQuery = query(
+      collection(db, 'devices'),
+      where('ownerUid', '==', uid),
+      limit(25),
+    );
+    const unsubDevices = onSnapshot(
+      devicesQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as DeviceRecord);
+        list.sort((a, b) => {
+          if (a.deviceId === localIdentity.deviceId) return -1;
+          if (b.deviceId === localIdentity.deviceId) return 1;
+          const tA = a.updatedAt?.toMillis?.() ?? 0;
+          const tB = b.updatedAt?.toMillis?.() ?? 0;
+          return tB - tA;
+        });
+        setDevices(list);
+        setDevicesLoading(false);
+      },
+      (err) => {
+        setDevicesLoading(false);
+        handleFirestoreError(err, OperationType.LIST, 'devices');
+      },
+    );
+
+    // 4. Subscribe to user's active waiting/connecting sessions (for 1-tap connect across own Android & Windows devices)
+    const sessionsQuery = query(
+      collection(db, 'sessions'),
+      where('hostUid', '==', uid),
+      limit(20),
+    );
+    const unsubSessions = onSnapshot(
+      sessionsQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as RemoteSessionRecord)
+          .filter((s) => s.status === 'waiting' || s.status === 'connecting' || s.status === 'connected');
+        list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+        setActiveSessions(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'sessions');
+      },
+    );
+
+    // 5. Subscribe to user's file transfer history
+    setTransfersLoading(true);
+    const transfersQuery = query(
+      collection(db, 'transfers'),
+      where('ownerUid', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(40),
+    );
+    const unsubTransfers = onSnapshot(
+      transfersQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FileTransferRecord, 'id'>),
+        }));
+        setTransfers(list);
+        setTransfersLoading(false);
+      },
+      (err) => {
+        // Fallback without composite index if index is still warming up
+        if (err.message?.includes('index')) {
+          const fallbackQuery = query(
+            collection(db, 'transfers'),
+            where('ownerUid', '==', uid),
+            limit(40),
+          );
+          onSnapshot(
+            fallbackQuery,
+            (fbSnap) => {
+              const list = fbSnap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<FileTransferRecord, 'id'>),
+              }));
+              list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
+              setTransfers(list);
+              setTransfersLoading(false);
+            },
+            (fbErr) => {
+              setTransfersLoading(false);
+              handleFirestoreError(fbErr, OperationType.LIST, 'transfers');
+            },
+          );
+        } else {
+          setTransfersLoading(false);
+          handleFirestoreError(err, OperationType.LIST, 'transfers');
+        }
+      },
+    );
+
+    // 6. Subscribe to user's sanitized Observability /errorLogs
+    const errorLogsQuery = query(
+      collection(db, 'errorLogs'),
+      where('ownerUid', '==', uid),
+      limit(30),
+    );
+    const unsubErrorLogs = onSnapshot(
+      errorLogsQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const data = d.data();
+          const createdMillis = data.createdAt?.toMillis?.();
+          return {
+            logId: data.logId || d.id,
+            refCode: data.refCode || 'ERR-000000',
+            severity: data.severity || 'error',
+            source: data.source || 'runtime',
+            message: data.message || '',
+            platform: data.platform || 'web',
+            appVersion: data.appVersion || '1.0.0',
+            timestampIso: createdMillis
+              ? new Date(createdMillis).toISOString()
+              : new Date().toISOString(),
+          } as ObservabilityEvent;
+        });
+        list.sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
+        setErrorLogs(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'errorLogs');
+      },
+    );
+
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      unsubDevices();
+      unsubSessions();
+      unsubTransfers();
+      unsubErrorLogs();
+    };
+  }, [authReady, user, localIdentity.deviceId, localIdentity.pairingCode, platform, screenResolution]);
+
+  const signInWithGoogle = useCallback(async () => {
+    const limitCheck = rateLimiter.check('google_signin');
+    if (!limitCheck.allowed) {
+      setAuthError(
+        `محاولات تسجيل دخول كثيرة. انتظر ${limitCheck.retryAfterSec} ثانية ثم أعد المحاولة.`,
+      );
+      return;
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await idempotencyGuard.run('google_signin_popup', async () => {
+        await signInWithPopup(auth, googleProvider);
+      }, 1500);
+    } catch (err: unknown) {
+      const sanitized = recordObservabilityEvent({
+        source: 'auth',
+        severity: 'warn',
+        error: err,
+        context: 'signInWithGoogle',
+      });
+      setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const signOutUser = useCallback(async () => {
+    if (user) {
+      const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+      await updateDoc(doc(db, 'devices', devId), {
+        status: 'offline',
+        screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+    await signOut(auth);
+  }, [user, localIdentity.deviceId, screenResolution]);
+
+  const renameDevice = useCallback(
+    async (deviceId: string, newName: string) => {
+      const cleanName = sanitizeString(newName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX);
+      if (!cleanName) return;
+      const limitCheck = rateLimiter.check('device_rename');
+      if (!limitCheck.allowed) return;
+      const safeId = sanitizeId(deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+      try {
+        await updateDoc(doc(db, 'devices', safeId), {
+          name: cleanName,
+          updatedAt: serverTimestamp(),
+        });
+        if (safeId === localIdentity.deviceId) {
+          setLocalDeviceName(cleanName);
+          localStorage.setItem('glassdesk_device_name_v1', cleanName);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `devices/${safeId}`);
+      }
+    },
+    [localIdentity.deviceId],
+  );
+
+  const removeDevice = useCallback(async (deviceId: string) => {
+    const safeId = sanitizeId(deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+    try {
+      await deleteDoc(doc(db, 'devices', safeId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `devices/${safeId}`);
+    }
+  }, []);
+
+  const setLocalDeviceStatus = useCallback(
+    async (status: 'online' | 'busy' | 'offline') => {
+      if (!user) return;
+      const safeId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+      try {
+        await updateDoc(doc(db, 'devices', safeId), {
+          status,
+          screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `devices/${safeId}`);
+      }
+    },
+    [user, localIdentity.deviceId, screenResolution],
+  );
+
+  const logCompletedTransfer = useCallback(
+    async (entry: {
+      sessionId: string;
+      fileName: string;
+      fileSize: number;
+      mimeType: string;
+      direction: 'sent' | 'received';
+      peerDeviceName: string;
+    }) => {
+      if (!user) return;
+      const transferId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const safeId = sanitizeId(transferId, 64);
+      try {
+        await setDoc(doc(db, 'transfers', safeId), {
+          ownerUid: user.uid,
+          sessionId: sanitizeId(entry.sessionId, BLUEPRINT_LIMITS.SESSION_ID_MAX),
+          fileName: sanitizeString(entry.fileName, BLUEPRINT_LIMITS.FILE_NAME_MAX),
+          fileSize: Math.max(0, Math.min(entry.fileSize, 10737418240)),
+          mimeType: sanitizeString(entry.mimeType || 'application/octet-stream', BLUEPRINT_LIMITS.MIME_TYPE_MAX),
+          direction: entry.direction,
+          peerDeviceName: sanitizeString(entry.peerDeviceName || 'جهاز بعيد', BLUEPRINT_LIMITS.DEVICE_NAME_MAX),
+          status: 'completed',
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `transfers/${safeId}`);
+      }
+    },
+    [user],
+  );
+
+  const deleteTransferLog = useCallback(async (transferId: string) => {
+    const safeId = sanitizeId(transferId, 64);
+    try {
+      await deleteDoc(doc(db, 'transfers', safeId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `transfers/${safeId}`);
+    }
+  }, []);
+
+  const deleteErrorLog = useCallback(async (logId: string) => {
+    const safeId = sanitizeId(logId, 64);
+    try {
+      await deleteDoc(doc(db, 'errorLogs', safeId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `errorLogs/${safeId}`);
+    }
+  }, []);
+
+  const value: AuthContextValue = {
+    user,
+    authReady,
+    authLoading,
+    authError,
+    signInWithGoogle,
+    signOutUser,
+    localDevice: {
+      deviceId: localIdentity.deviceId,
+      pairingCode: localIdentity.pairingCode,
+      name: localDeviceName,
+      platform,
+      runtime,
+      screenResolution,
+    },
+    devices,
+    devicesLoading,
+    activeSessions,
+    transfers,
+    transfersLoading,
+    errorLogs,
+    renameDevice,
+    removeDevice,
+    setLocalDeviceStatus,
+    logCompletedTransfer,
+    deleteTransferLog,
+    deleteErrorLog,
+  };
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+};
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}

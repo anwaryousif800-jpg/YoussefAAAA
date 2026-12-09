@@ -1,0 +1,6 @@
+{
+  "name": "GlassDesk",
+  "description": "Cross-platform glassmorphic remote desktop and P2P file transfer for Android and Windows with Firebase Authentication and Firestore signaling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

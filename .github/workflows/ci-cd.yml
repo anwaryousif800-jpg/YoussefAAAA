@@ -1,0 +1,102 @@
+name: GlassDesk CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-and-security:
+    name: Typecheck, Unit Tests, Firestore Rules Audit & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Secret leak guard (Checklist Item 05 & 06)
+        run: |
+          if git ls-files --error-unmatch .env 2>/dev/null; then
+            echo "ERROR: .env file must never be committed!"
+            exit 1
+          fi
+          if grep -rnE 'sk_live_|service_role|Access-Control-Allow-Origin:\s*\*' src/; then
+            echo "ERROR: Sensitive secret or wildcard CORS detected in frontend code!"
+            exit 1
+          fi
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Firestore security rules ESLint audit (Checklist Item 01)
+        run: npx eslint firestore.rules
+
+      - name: Automated unit & security tests
+        run: npx tsx --test tests/glassdesk.test.ts
+
+      - name: Production Web build
+        run: npm run build
+
+      - name: Upload built web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: glassdesk-web-dist-${{ github.sha }}
+          path: dist/
+          retention-days: 14
+
+  build-android-apk:
+    name: Build Capacitor Android Debug APK
+    needs: quality-and-security
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci && npm run build
+      - name: Sync Capacitor & assemble APK
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap add android || true
+          npx cap sync android
+          cd android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassDesk-Android-APK
+          path: android/app/build/outputs/apk/debug/*.apk
+
+  build-windows-exe:
+    name: Build Electron Windows EXE
+    needs: quality-and-security
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Package Windows EXE with electron-builder
+        run: |
+          npm install -D electron electron-builder
+          npx electron-builder --win --config electron-builder.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassDesk-Windows-EXE
+          path: release/*.exe

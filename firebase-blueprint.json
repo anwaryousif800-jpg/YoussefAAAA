@@ -1,0 +1,350 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile stored privately per user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Registered Android, Windows, or Web endpoint owned by a user.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "windows", "web"]
+        },
+        "pairingCode": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "busy", "offline"]
+        },
+        "screenResolution": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "name",
+        "platform",
+        "pairingCode",
+        "status",
+        "screenResolution",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RemoteSession": {
+      "title": "RemoteSession",
+      "description": "WebRTC signaling session coordinating screen share, control, and file transfer between a host and viewer.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostDeviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "hostPlatform": {
+          "type": "string",
+          "enum": ["android", "windows", "web"]
+        },
+        "viewerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "viewerDeviceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "viewerDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "connecting", "connected", "ended"]
+        },
+        "offerSdp": {
+          "type": "string",
+          "maxLength": 65000
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 65000
+        },
+        "allowControl": {
+          "type": "boolean"
+        },
+        "allowFiles": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "hostUid",
+        "hostDeviceId",
+        "hostDeviceName",
+        "hostPlatform",
+        "viewerUid",
+        "viewerDeviceId",
+        "viewerDeviceName",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "allowControl",
+        "allowFiles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate exchanged inside a remote session subcollection.",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["host", "viewer"]
+        },
+        "candidate": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "sdpMid": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sdpMLineIndex": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["senderUid", "role", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
+    },
+    "FileTransferRecord": {
+      "title": "FileTransferRecord",
+      "description": "Log entry for a peer-to-peer file sent or received over WebRTC DataChannel.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "fileSize": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["sent", "received"]
+        },
+        "peerDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "failed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "sessionId",
+        "fileName",
+        "fileSize",
+        "mimeType",
+        "direction",
+        "peerDeviceName",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ErrorLog": {
+      "title": "ErrorLog",
+      "description": "Sanitized observability error log recorded per user for runtime, WebRTC, and Firestore diagnostics.",
+      "type": "object",
+      "properties": {
+        "logId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "refCode": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^ERR-[A-F0-9]+$"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["error", "warn", "info"]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["runtime", "react_boundary", "firestore", "webrtc", "auth", "backup"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "windows", "web"]
+        },
+        "appVersion": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "logId",
+        "ownerUid",
+        "refCode",
+        "severity",
+        "source",
+        "message",
+        "platform",
+        "appVersion",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles (PII strictly owner-only)."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "User-owned Android, Windows, and Web remote desktop endpoints."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/RemoteSession" },
+      "description": "WebRTC signaling sessions for live screen control and file transfer."
+    },
+    "/sessions/{sessionId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates belonging to a specific remote session."
+    },
+    "/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/FileTransferRecord" },
+      "description": "Per-user history of P2P file transfers."
+    },
+    "/errorLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ErrorLog" },
+      "description": "Per-user sanitized observability logs for runtime and WebRTC diagnostics."
+    }
+  }
+}
