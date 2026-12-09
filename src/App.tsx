@@ -15,6 +15,14 @@ import { RemoteSessionView } from './components/RemoteSessionView';
 import { FileTransferView } from './components/FileTransferView';
 import { BuildExportView } from './components/BuildExportView';
 import { LaunchReadinessView } from './components/LaunchReadinessView';
+import { UpdateBanner } from './components/UpdateBanner';
+import { APP_VERSION_CODE, APP_VERSION_NAME, isNewerRelease } from './lib/appVersion';
+import {
+  checkGithubLatestRelease,
+  notifyUserOfUpdate,
+  subscribeToFirestoreRelease,
+  type AppReleaseInfo,
+} from './lib/updateManager';
 import { captureLocalScreen } from './lib/nativeBridge';
 import { GlassDeskSessionEngine } from './lib/webrtcSession';
 import { installGlobalObservability, recordObservabilityEvent } from './lib/observability';
@@ -58,11 +66,75 @@ const GlassDeskShell: React.FC = () => {
   const [busyAction, setBusyAction] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [bgLoaded, setBgLoaded] = useState(true);
+  const [firestoreRelease, setFirestoreRelease] = useState<AppReleaseInfo | null>(null);
+  const [githubRelease, setGithubRelease] = useState<AppReleaseInfo | null>(null);
+  const [dismissedUpdateCode, setDismissedUpdateCode] = useState<number | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   const engineRef = useRef<GlassDeskSessionEngine | null>(null);
 
   useEffect(() => {
     installGlobalObservability();
+  }, []);
+
+  const latestRelease: AppReleaseInfo | null = (() => {
+    if (firestoreRelease && githubRelease) {
+      return isNewerRelease(
+        githubRelease.versionCode,
+        githubRelease.versionName,
+        firestoreRelease.versionCode,
+        firestoreRelease.versionName,
+      )
+        ? githubRelease
+        : firestoreRelease;
+    }
+    return firestoreRelease || githubRelease;
+  })();
+
+  const availableUpdate: AppReleaseInfo | null =
+    latestRelease &&
+    isNewerRelease(
+      latestRelease.versionCode,
+      latestRelease.versionName,
+      APP_VERSION_CODE,
+      APP_VERSION_NAME,
+    )
+      ? latestRelease
+      : null;
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const unsubscribe = subscribeToFirestoreRelease((rel) => {
+      setFirestoreRelease(rel);
+    });
+    void checkGithubLatestRelease().then((rel) => {
+      if (rel) setGithubRelease(rel);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!availableUpdate) return;
+    void notifyUserOfUpdate(availableUpdate);
+  }, [availableUpdate]);
+
+  const handleManualCheckUpdates = useCallback(async (repoOverride?: string) => {
+    setCheckingUpdates(true);
+    try {
+      const gh = await checkGithubLatestRelease(repoOverride);
+      if (gh) {
+        setGithubRelease(gh);
+        if (isNewerRelease(gh.versionCode, gh.versionName, APP_VERSION_CODE, APP_VERSION_NAME)) {
+          setDismissedUpdateCode(null);
+          await notifyUserOfUpdate(gh, true);
+        }
+      }
+      return gh;
+    } finally {
+      setCheckingUpdates(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -372,6 +444,16 @@ const GlassDeskShell: React.FC = () => {
 
           {/* Main Workspace Canvas */}
           <main className="flex-1 max-w-7xl w-full mx-auto px-4 md:px-8 py-6 md:py-8 pb-24 md:pb-12">
+            {availableUpdate && dismissedUpdateCode !== availableUpdate.versionCode && (
+              <div className="mb-6">
+                <UpdateBanner
+                  release={availableUpdate}
+                  platform={localDevice.platform}
+                  onDismiss={() => setDismissedUpdateCode(availableUpdate.versionCode)}
+                />
+              </div>
+            )}
+
             {activeTab === 'dashboard' && (
               <DashboardView
                 sessionStatus={sessionStatus}
@@ -424,7 +506,15 @@ const GlassDeskShell: React.FC = () => {
               />
             )}
 
-            {activeTab === 'build' && <BuildExportView />}
+            {activeTab === 'build' && (
+              <BuildExportView
+                platform={localDevice.platform}
+                latestRelease={latestRelease}
+                availableUpdate={availableUpdate}
+                checkingUpdates={checkingUpdates}
+                onCheckUpdates={handleManualCheckUpdates}
+              />
+            )}
 
             {activeTab === 'readiness' && <LaunchReadinessView />}
           </main>

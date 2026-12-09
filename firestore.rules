@@ -16,6 +16,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isReleaseAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'anwaryousif800@gmail.com';
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -150,6 +154,27 @@ service cloud.firestore {
         && data.platform is string && data.platform in ['android', 'windows', 'web']
         && data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 24
         && data.createdAt is timestamp;
+    }
+
+    function isValidAppRelease(data, releaseId) {
+      return data.keys().hasAll([
+          'releaseId', 'versionName', 'versionCode', 'apkDownloadUrl',
+          'exeDownloadUrl', 'releaseNotes', 'publishedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'releaseId', 'versionName', 'versionCode', 'apkDownloadUrl',
+          'exeDownloadUrl', 'releaseNotes', 'publishedByUid', 'updatedAt'
+        ])
+        && data.releaseId is string && data.releaseId.size() >= 1 && data.releaseId.size() <= 32 && data.releaseId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.releaseId == releaseId
+        && data.versionName is string && data.versionName.size() >= 5 && data.versionName.size() <= 24 && data.versionName.matches('^[0-9]+\\.[0-9]+\\.[0-9]+$')
+        && data.versionCode is number && data.versionCode >= 1 && data.versionCode <= 999999
+        && data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 500
+        && data.exeDownloadUrl is string && data.exeDownloadUrl.size() <= 500
+        && data.releaseNotes is string && data.releaseNotes.size() <= 500
+        && data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 && data.publishedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.publishedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
     }
 
     // 4. Collection: /users/{userId} (PII strictly owner-only)
@@ -361,6 +386,26 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(logId)
         && existing().ownerUid == request.auth.uid;
+    }
+
+    // 9. Collection: /appReleases/{releaseId} (Public App Update Metadata — Admin-Write Only)
+    match /appReleases/{releaseId} {
+      allow get: if isSignedIn() && isValidId(releaseId);
+      allow list: if false;
+      allow create: if isReleaseAdmin()
+        && isValidId(releaseId)
+        && isValidAppRelease(incoming(), releaseId)
+        && incoming().updatedAt == request.time;
+      allow update: if isReleaseAdmin()
+        && isValidId(releaseId)
+        && isValidAppRelease(incoming(), releaseId)
+        && incoming().releaseId == existing().releaseId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'versionName', 'versionCode', 'apkDownloadUrl', 'exeDownloadUrl',
+          'releaseNotes', 'publishedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

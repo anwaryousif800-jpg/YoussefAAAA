@@ -5,12 +5,32 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  compute-version:
+    name: Compute Auto-Increment Version
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.ver.outputs.version_name }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+    steps:
+      - name: Calculate strictly increasing versionCode & versionName
+        id: ver
+        run: |
+          VC=$((100 + ${{ github.run_number }}))
+          VN="1.0.${{ github.run_number }}"
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VN" >> "$GITHUB_OUTPUT"
+          echo "Building GlassDesk v$VN (versionCode=$VC)"
+
   build-web:
     name: Build Web Bundle
+    needs: compute-version
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,18 +45,21 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Production Web build
+        env:
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
         run: npm run build
 
       - name: Upload built web dist artifact
         uses: actions/upload-artifact@v4
         with:
-          name: glassdesk-web-dist-${{ github.sha }}
+          name: glassdesk-web-dist-v${{ needs.compute-version.outputs.version_name }}
           path: dist/
           retention-days: 14
 
   build-android-apk:
-    name: Build Capacitor Android APK
-    needs: build-web
+    name: Build Capacitor Android APK (In-Place Updatable)
+    needs: [compute-version, build-web]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -53,31 +76,65 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install dependencies & build web assets
+      - name: Install dependencies & build web assets with version metadata
+        env:
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
-      - name: Sync Capacitor & assemble Android APK
+      - name: Sync Capacitor & stamp Android versionCode / versionName
+        env:
+          VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps --no-audit --no-fund
           if [ ! -d android ]; then
             npx cap add android
           fi
           npx cap sync android
+          # Stamp incremented versionCode & versionName so Android upgrades in-place without uninstalling
+          sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/g" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
           chmod +x android/gradlew
-          cd android && ./gradlew assembleDebug
+
+      - name: Build Signed Release APK (when keystore secrets exist) or Debug APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
+        run: |
+          mkdir -p release-apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "Persistent keystore detected — building consistently signed Release APK (in-place updates enabled!)"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/glassdesk-release.keystore
+            cd android
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file="$(pwd)/app/glassdesk-release.keystore" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}.apk"
+          else
+            echo "NOTE: Set ANDROID_KEYSTORE_BASE64 secret for consistent in-place Android updates without reinstalling."
+            cd android
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "../release-apk/GlassDesk-v${VERSION_NAME}-debug.apk"
+          fi
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Android-APK
-          path: android/app/build/outputs/apk/debug/*.apk
-          retention-days: 14
+          path: release-apk/*.apk
+          retention-days: 30
 
   build-windows-exe:
     name: Build Electron Windows EXE
-    needs: build-web
+    needs: [compute-version, build-web]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -90,8 +147,12 @@ jobs:
 
       - name: Install dependencies & build web assets
         shell: pwsh
+        env:
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
+          npm version ${{ needs.compute-version.outputs.version_name }} --no-git-tag-version --allow-same-version
           npm run build
 
       - name: Package Windows EXE with electron-builder
@@ -105,4 +166,29 @@ jobs:
         with:
           name: GlassDesk-Windows-EXE
           path: release/*.exe
-          retention-days: 14
+          retention-days: 30
+
+  publish-github-release:
+    name: Publish GitHub Release (Triggers In-App Update Alerts)
+    needs: [compute-version, build-android-apk, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK & EXE artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create GitHub Release with APK & EXE attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+        run: |
+          TAG="v${VERSION_NAME}"
+          FILES=$(find release-assets -type f \( -name "*.apk" -o -name "*.exe" \))
+          gh release create "$TAG" $FILES \
+            --repo "${{ github.repository }}" \
+            --title "GlassDesk ${TAG}" \
+            --notes "تحديث تلقائي جديد للإصدار ${TAG} (Build ${VERSION_CODE}) — يدعم التحديث المباشر فوق النسخة المثبتة بدون حذف البيانات." \
+            --latest || \
+          gh release upload "$TAG" $FILES --repo "${{ github.repository }}" --clobber

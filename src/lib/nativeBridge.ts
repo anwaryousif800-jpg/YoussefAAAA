@@ -17,6 +17,11 @@ declare global {
           startScreenCapture: () => Promise<{ granted: boolean }>;
           injectEvent: (payload: Record<string, unknown>) => Promise<{ ok: boolean }>;
           requestAccessibilityPermission: () => Promise<{ enabled: boolean }>;
+          showUpdateNotification?: (payload: {
+            title: string;
+            body: string;
+            downloadUrl: string;
+          }) => Promise<{ ok: boolean }>;
         };
       };
     };

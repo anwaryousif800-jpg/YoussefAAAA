@@ -1,5 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  browserPopupRedirectResolver,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -46,6 +55,7 @@ interface AuthContextValue {
   authLoading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  signInWithGoogleIdToken: (idToken: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   localDevice: {
     deviceId: string;
@@ -101,6 +111,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const screenResolution = useMemo(() => getScreenResolutionLabel(), []);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch(() => {
+      // Ignore empty/partitioned redirect state
+    });
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
@@ -340,6 +353,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, user, localIdentity.deviceId, localIdentity.pairingCode, platform, screenResolution]);
 
+  const signInWithGoogleIdToken = useCallback(async (idToken: string) => {
+    const limitCheck = rateLimiter.check('google_signin');
+    if (!limitCheck.allowed) {
+      setAuthError(
+        `محاولات تسجيل دخول كثيرة. انتظر ${limitCheck.retryAfterSec} ثانية ثم أعد المحاولة.`,
+      );
+      return;
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await idempotencyGuard.run(
+        'google_signin_credential',
+        async () => {
+          const credential = GoogleAuthProvider.credential(idToken);
+          await signInWithCredential(auth, credential);
+        },
+        1500,
+      );
+    } catch (err: unknown) {
+      const sanitized = recordObservabilityEvent({
+        source: 'auth',
+        severity: 'warn',
+        error: err,
+        context: 'signInWithGoogleIdToken',
+      });
+      setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     const limitCheck = rateLimiter.check('google_signin');
     if (!limitCheck.allowed) {
@@ -352,9 +398,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthLoading(true);
     setAuthError(null);
     try {
-      await idempotencyGuard.run('google_signin_popup', async () => {
-        await signInWithPopup(auth, googleProvider);
-      }, 1500);
+      // Call signInWithPopup synchronously inside click gesture to preserve mobile browser opener
+      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     } catch (err: unknown) {
       const sanitized = recordObservabilityEvent({
         source: 'auth',
@@ -484,6 +529,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     authLoading,
     authError,
     signInWithGoogle,
+    signInWithGoogleIdToken,
     signOutUser,
     localDevice: {
       deviceId: localIdentity.deviceId,

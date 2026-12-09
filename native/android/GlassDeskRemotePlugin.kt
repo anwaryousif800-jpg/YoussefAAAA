@@ -82,6 +82,53 @@ class GlassDeskRemotePlugin : Plugin() {
         }
         call.resolve(ret)
     }
+
+    @PluginMethod
+    fun showUpdateNotification(call: PluginCall) {
+        val title = call.getString("title") ?: "تحديث جديد لـ GlassDesk"
+        val body = call.getString("body") ?: "اضغط لتحميل التحديث بدون حذف بياناتك."
+        val downloadUrl = call.getString("downloadUrl") ?: ""
+        val ret = JSObject()
+        try {
+            val channelId = "glassdesk_updates"
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val channel = android.app.NotificationChannel(
+                    channelId,
+                    "تحديثات التطبيق",
+                    android.app.NotificationManager.IMPORTANCE_HIGH
+                )
+                manager.createNotificationChannel(channel)
+            }
+
+            val openIntent = if (downloadUrl.startsWith("https://")) {
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(downloadUrl))
+            } else {
+                context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()
+            }
+            val pendingIntent = android.app.PendingIntent.getActivity(
+                context,
+                9001,
+                openIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = androidx.core.app.NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pendingIntent)
+                .build()
+
+            manager.notify(9001, notification)
+            ret.put("ok", true)
+        } catch (_: Exception) {
+            ret.put("ok", false)
+        }
+        call.resolve(ret)
+    }
 }
 
 class GlassDeskAccessibilityService : AccessibilityService() {

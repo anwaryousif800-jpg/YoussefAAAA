@@ -319,6 +319,57 @@
         "appVersion",
         "createdAt"
       ]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Latest published GlassDesk APK and EXE release metadata for in-place update notifications.",
+      "type": "object",
+      "properties": {
+        "releaseId": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "versionName": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "versionCode": {
+          "type": "number"
+        },
+        "apkDownloadUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "exeDownloadUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "releaseNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "publishedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "releaseId",
+        "versionName",
+        "versionCode",
+        "apkDownloadUrl",
+        "exeDownloadUrl",
+        "releaseNotes",
+        "publishedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -345,6 +396,10 @@
     "/errorLogs/{logId}": {
       "schema": { "$ref": "#/entities/ErrorLog" },
       "description": "Per-user sanitized observability logs for runtime and WebRTC diagnostics."
+    },
+    "/appReleases/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Published APK and EXE release version metadata for in-app update alerts."
     }
   }
 }

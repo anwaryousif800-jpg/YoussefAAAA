@@ -11,6 +11,8 @@ import {
   type GlassDeskBackupPayload,
 } from '../src/lib/backupRestore.ts';
 import { DIRTY_DOZEN_PAYLOADS } from '../firestore.rules.test.ts';
+import { compareSemver, isNewerRelease } from '../src/lib/appVersion.ts';
+import { isValidHttpsUrl } from '../src/lib/updateManager.ts';
 
 test('Rate limiter blocks brute-force session join attempts after 5 tries in 60s', () => {
   const limiter = new SlidingWindowRateLimiter();
@@ -105,6 +107,26 @@ test('Security spec covers all 12 Dirty Dozen cases and firestore.rules has defa
   assert.ok(rulesText.includes('allow read, write: if false;'), 'Default deny must exist');
   assert.equal(/allow\s+(read|write|get|list|create|update|delete):\s*if\s+true\s*;/.test(rulesText), false);
   assert.ok(rulesText.includes('match /errorLogs/{logId}'), 'errorLogs rules must exist');
+  assert.ok(rulesText.includes('match /appReleases/{releaseId}'), 'appReleases rules must exist');
+  assert.ok(rulesText.includes('isReleaseAdmin()'), 'appReleases writes must require release admin');
+});
+
+test('Release version comparator detects newer APK versionCode and semver accurately', () => {
+  assert.equal(compareSemver('1.0.5', '1.0.4'), 1);
+  assert.equal(compareSemver('1.0.4', '1.0.4'), 0);
+  assert.equal(compareSemver('1.0.3', '1.1.0'), -1);
+
+  assert.equal(isNewerRelease(105, '1.0.5', 100, '1.0.0'), true);
+  assert.equal(isNewerRelease(100, '1.0.0', 100, '1.0.0'), false);
+  assert.equal(isNewerRelease(100, '1.0.2', 100, '1.0.0'), true);
+  assert.equal(isNewerRelease(99, '1.0.0', 100, '1.0.0'), false);
+});
+
+test('Update download URL validator enforces HTTPS and rejects unsafe schemes', () => {
+  assert.equal(isValidHttpsUrl('https://github.com/anwaryousif800-jpg/hausefAAAA/releases/latest'), true);
+  assert.equal(isValidHttpsUrl(''), true);
+  assert.equal(isValidHttpsUrl('http://insecure.example.com/app.apk'), false);
+  assert.equal(isValidHttpsUrl('javascript:alert(1)'), false);
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {
