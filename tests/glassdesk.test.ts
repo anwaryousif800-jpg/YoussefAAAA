@@ -13,6 +13,17 @@ import {
 import { DIRTY_DOZEN_PAYLOADS } from '../firestore.rules.test.ts';
 import { compareSemver, isNewerRelease } from '../src/lib/appVersion.ts';
 import { isValidHttpsUrl } from '../src/lib/updateManager.ts';
+import {
+  buildApkDeepLink,
+  decodeManualAuthCode,
+  encodeManualAuthCode,
+  parseApkDeepLink,
+} from '../src/lib/apkAuthBridge.ts';
+import {
+  patchAndroidManifestXml,
+  patchAppBuildGradle,
+  patchFilePathsXml,
+} from '../scripts/configure-android-manifest.mjs';
 
 test('Rate limiter blocks brute-force session join attempts after 5 tries in 60s', () => {
   const limiter = new SlidingWindowRateLimiter();
@@ -149,6 +160,73 @@ test('Update download URL validator enforces HTTPS and rejects unsafe schemes', 
   assert.equal(isValidHttpsUrl(''), true);
   assert.equal(isValidHttpsUrl('http://insecure.example.com/app.apk'), false);
   assert.equal(isValidHttpsUrl('javascript:alert(1)'), false);
+});
+
+test('Android APK Google Auth deep-link bridge passes tokens in fragment and round-trips cleanly', () => {
+  const link = buildApkDeepLink({
+    idToken: 'eyJhbGciOiJSUzI1NiJ9.payload.sig',
+    accessToken: 'ya29.test_access_token',
+    state: 'a1b2c3d4e5f60718',
+  });
+  assert.ok(link.startsWith('glassdesk://auth#'));
+  assert.equal(link.includes('?'), false, 'Tokens must stay in fragment, never query params');
+
+  const parsed = parseApkDeepLink(link);
+  assert.ok(parsed);
+  assert.equal(parsed.idToken, 'eyJhbGciOiJSUzI1NiJ9.payload.sig');
+  assert.equal(parsed.accessToken, 'ya29.test_access_token');
+  assert.equal(parsed.state, 'a1b2c3d4e5f60718');
+
+  const manualCode = encodeManualAuthCode(parsed);
+  assert.ok(manualCode.startsWith('GD-'));
+  const decoded = decodeManualAuthCode(manualCode);
+  assert.deepEqual(decoded, parsed);
+  assert.equal(decodeManualAuthCode('invalid-code'), null);
+});
+
+test('Android project configurator patches Manifest, Gradle WorkManager, FileProvider, and native Java updater files idempotently', () => {
+  const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>`;
+
+  const once = patchAndroidManifestXml(sampleManifest);
+  assert.ok(once.includes('android:scheme="glassdesk"'));
+  assert.ok(once.includes('android:host="auth"'));
+  assert.ok(once.includes('android.permission.POST_NOTIFICATIONS'));
+  assert.ok(once.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
+  assert.ok(once.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
+  assert.ok(once.includes('android:name=".UpdateActionReceiver"'));
+  assert.ok(once.includes('android:name=".DownloadCompleteReceiver"'));
+  assert.equal(patchAndroidManifestXml(once), once, 'Manifest patching must be strictly idempotent');
+
+  const sampleGradle = `dependencies {\n    implementation project(':capacitor-android')\n}\n`;
+  const patchedGradle = patchAppBuildGradle(sampleGradle);
+  assert.ok(patchedGradle.includes('androidx.work:work-runtime:2.9.1'));
+  assert.equal(patchAppBuildGradle(patchedGradle), patchedGradle, 'Gradle patching must be idempotent');
+
+  const samplePaths = `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="c" path="." />\n</paths>\n`;
+  const patchedPaths = patchFilePathsXml(samplePaths);
+  assert.ok(patchedPaths.includes('name="apk_updates"'));
+  assert.equal(patchFilePathsXml(patchedPaths), patchedPaths, 'FileProvider patching must be idempotent');
+
+  const javaDir = path.resolve(process.cwd(), 'native/android/java/com/glassdesk/remote');
+  for (const file of [
+    'MainActivity.java',
+    'GlassDeskUpdaterPlugin.java',
+    'UpdateCheckWorker.java',
+    'UpdateActionReceiver.java',
+    'DownloadCompleteReceiver.java',
+  ]) {
+    assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater file: ${file}`);
+  }
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {

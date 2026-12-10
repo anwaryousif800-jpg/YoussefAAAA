@@ -202,7 +202,7 @@ service cloud.firestore {
     match /devices/{deviceId} {
       allow get: if isSignedIn()
         && isValidId(deviceId)
-        && existing().ownerUid == request.auth.uid;
+        && (resource == null || existing().ownerUid == request.auth.uid);
       allow list: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
       allow create: if isVerifiedUser()
@@ -236,7 +236,8 @@ service cloud.firestore {
       allow get: if isSignedIn()
         && isValidId(sessionId)
         && (
-          existing().hostUid == request.auth.uid
+          resource == null
+          || existing().hostUid == request.auth.uid
           || existing().viewerUid == request.auth.uid
           || existing().status == 'waiting'
         );
@@ -353,7 +354,7 @@ service cloud.firestore {
     match /transfers/{transferId} {
       allow get: if isSignedIn()
         && isValidId(transferId)
-        && existing().ownerUid == request.auth.uid;
+        && (resource == null || existing().ownerUid == request.auth.uid);
       allow list: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
       allow create: if isVerifiedUser()
@@ -375,7 +376,7 @@ service cloud.firestore {
     match /errorLogs/{logId} {
       allow get: if isSignedIn()
         && isValidId(logId)
-        && existing().ownerUid == request.auth.uid;
+        && (resource == null || existing().ownerUid == request.auth.uid);
       allow list: if isSignedIn()
         && existing().ownerUid == request.auth.uid;
       allow create: if isVerifiedUser()

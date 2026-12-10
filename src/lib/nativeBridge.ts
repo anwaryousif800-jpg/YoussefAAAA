@@ -13,6 +13,42 @@ declare global {
       isNativePlatform?: () => boolean;
       getPlatform?: () => string;
       Plugins?: {
+        App?: {
+          addListener: (
+            eventName: 'appUrlOpen',
+            listenerFunc: (event: { url: string }) => void,
+          ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
+          getLaunchUrl?: () => Promise<{ url?: string } | undefined>;
+        };
+        Browser?: {
+          open: (options: { url: string; presentationStyle?: 'fullscreen' | 'popover' }) => Promise<void>;
+          close?: () => Promise<void>;
+        };
+        GlassDeskUpdater?: {
+          getPermissionsStatus: () => Promise<{
+            notificationsGranted: boolean;
+            installPackagesGranted: boolean;
+            batteryOptimizationIgnored: boolean;
+            sdkInt: number;
+            versionName: string;
+            versionCode: number;
+          }>;
+          requestNotificationPermission: () => Promise<{ requested: boolean }>;
+          requestInstallPermission: () => Promise<{ opened: boolean }>;
+          requestBatteryOptimizationExemption: () => Promise<{ opened: boolean }>;
+          setGithubRepo: (payload: { repo: string }) => Promise<{ ok: boolean }>;
+          checkNowInBackground: (payload?: { force?: boolean }) => Promise<{ enqueued: boolean }>;
+          downloadAndInstallApk: (payload: {
+            url: string;
+            versionName: string;
+          }) => Promise<{ downloadId: number; started: boolean }>;
+          showUpdateNotification: (payload: {
+            title: string;
+            body: string;
+            downloadUrl: string;
+            versionName: string;
+          }) => Promise<{ ok: boolean }>;
+        };
         GlassDeskRemote?: {
           startScreenCapture: () => Promise<{ granted: boolean }>;
           injectEvent: (payload: Record<string, unknown>) => Promise<{ ok: boolean }>;
@@ -80,16 +116,23 @@ export function detectDefaultDeviceName(): string {
   return 'متصفح Web';
 }
 
-export function getOrCreateLocalDeviceIdentity(): { deviceId: string; pairingCode: string } {
-  const STORAGE_ID_KEY = 'glassdesk_device_id_v1';
-  const STORAGE_CODE_KEY = 'glassdesk_pairing_code_v1';
+export function getOrCreateLocalDeviceIdentity(uid?: string): {
+  deviceId: string;
+  pairingCode: string;
+} {
+  const safeUidSuffix = uid ? uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) : 'anon';
+  const STORAGE_ID_KEY = `glassdesk_device_id_v2_${safeUidSuffix}`;
+  const STORAGE_CODE_KEY = `glassdesk_pairing_code_v2_${safeUidSuffix}`;
 
   let deviceId = localStorage.getItem(STORAGE_ID_KEY);
   let pairingCode = localStorage.getItem(STORAGE_CODE_KEY);
 
   if (!deviceId || !/^[a-zA-Z0-9_-]{8,64}$/.test(deviceId)) {
     const rand = crypto.getRandomValues(new Uint32Array(3));
-    deviceId = `dev_${rand[0].toString(36)}${rand[1].toString(36)}${rand[2].toString(36)}`.slice(0, 28);
+    deviceId = `dev_${safeUidSuffix}_${rand[0].toString(36)}${rand[1].toString(36)}${rand[2].toString(36)}`.slice(
+      0,
+      40,
+    );
     localStorage.setItem(STORAGE_ID_KEY, deviceId);
   }
 

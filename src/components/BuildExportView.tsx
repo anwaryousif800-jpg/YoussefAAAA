@@ -24,6 +24,7 @@ import {
   publishAppReleaseToFirestore,
   requestUpdateNotificationPermission,
   saveGithubRepo,
+  triggerNativeApkDownloadAndInstall,
   type AppReleaseInfo,
 } from '../lib/updateManager';
 import type { PlatformType } from '../types/remote';
@@ -34,6 +35,7 @@ interface BuildExportViewProps {
   availableUpdate: AppReleaseInfo | null;
   checkingUpdates: boolean;
   onCheckUpdates: (repoOverride?: string) => Promise<AppReleaseInfo | null>;
+  onOpenAndroidPermissions?: () => void;
 }
 
 const KEYSTORE_SETUP_COMMANDS = `# 1. إنشاء مفتاح توقيع دائم مرة واحدة فقط على جهازك (احتفظ بالملف في مكان آمن)
@@ -53,16 +55,17 @@ base64 -w 0 glassdesk-release.keystore
 # ANDROID_KEY_ALIAS         = glassdesk
 # ANDROID_KEY_PASSWORD      = كلمة مرور المفتاح (نفس كلمة المرور)`;
 
-const CAPACITOR_COMMANDS = `# 1. تثبيت Capacitor ومنصة Android داخل مجلد المشروع
+const CAPACITOR_COMMANDS = `# 1. تثبيت Capacitor ومنصة Android وإضافات المتصفح والربط العميق
 npm install
-npm install @capacitor/core @capacitor/cli @capacitor/android
+npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/browser
 
 # 2. بناء الواجهة وتوليد مجلد dist
 npm run build
 
-# 3. إنشاء مشروع Android Studio الحقيقي ومزامنته
+# 3. إنشاء مشروع Android Studio ومزامنته وتفعيل رابط العودة glassdesk://auth
 npx cap add android
 npx cap sync android
+node scripts/configure-android-manifest.mjs
 
 # 4. فتح المشروع في Android Studio لبناء ملف APK حقيقي
 npx cap open android
@@ -106,12 +109,15 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
   availableUpdate,
   checkingUpdates,
   onCheckUpdates,
+  onOpenAndroidPermissions,
 }) => {
   const { user } = useAuth();
   const [target, setTarget] = useState<'android' | 'windows'>('android');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [githubRepo, setGithubRepo] = useState<string>(() => getSavedGithubRepo());
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
+  const hasNativeAndroidUpdater =
+    typeof window !== 'undefined' && Boolean(window.Capacitor?.Plugins?.GlassDeskUpdater);
   const [notifStatus, setNotifStatus] = useState<string>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
@@ -165,6 +171,11 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
     setCheckMessage(null);
     const cleanedRepo = saveGithubRepo(githubRepo);
     setGithubRepo(cleanedRepo);
+    if (window.Capacitor?.Plugins?.GlassDeskUpdater?.checkNowInBackground) {
+      void window.Capacitor.Plugins.GlassDeskUpdater.checkNowInBackground({ force: true }).catch(
+        () => {},
+      );
+    }
     const found = await onCheckUpdates(cleanedRepo);
     if (!found && !availableUpdate) {
       setCheckMessage('لا يوجد إصدار أحدث من نسختك الحالية الآن.');
@@ -249,16 +260,24 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void handleEnableNotifications()}
+              onClick={() => {
+                if (hasNativeAndroidUpdater && onOpenAndroidPermissions) {
+                  onOpenAndroidPermissions();
+                } else {
+                  void handleEnableNotifications();
+                }
+              }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 font-semibold text-xs min-h-[44px] cursor-pointer transition-colors"
             >
               <Bell className="w-4 h-4 text-emerald-300" />
               <span>
-                {notifStatus === 'granted'
-                  ? 'إشعارات التحديث مفعّلة'
-                  : notifStatus === 'denied'
-                    ? 'الإشعارات محظورة من المتصفح'
-                    : 'تفعيل إشعارات التحديث'}
+                {hasNativeAndroidUpdater
+                  ? 'أذونات الهاتف والإشعارات بالخلفية'
+                  : notifStatus === 'granted'
+                    ? 'إشعارات التحديث مفعّلة'
+                    : notifStatus === 'denied'
+                      ? 'الإشعارات محظورة من المتصفح'
+                      : 'تفعيل إشعارات التحديث'}
               </span>
             </button>
           </div>
@@ -285,15 +304,31 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
           </div>
 
           {availableUpdate && preferredDownloadUrl.startsWith('https://') && (
-            <a
-              href={preferredDownloadUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[40px] transition-colors"
-            >
-              <Download className="w-4 h-4" />
-              <span>تحميل التحديث v{availableUpdate.versionName}</span>
-            </a>
+            hasNativeAndroidUpdater && preferredDownloadUrl.toLowerCase().endsWith('.apk') ? (
+              <button
+                type="button"
+                onClick={() =>
+                  void triggerNativeApkDownloadAndInstall(
+                    preferredDownloadUrl,
+                    availableUpdate.versionName,
+                  )
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[40px] transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>تحميل وتثبيت v{availableUpdate.versionName} الآن</span>
+              </button>
+            ) : (
+              <a
+                href={preferredDownloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[40px] transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                <span>تحميل التحديث v{availableUpdate.versionName}</span>
+              </a>
+            )
           )}
         </div>
 

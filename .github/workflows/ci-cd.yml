@@ -84,16 +84,17 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
-      - name: Sync Capacitor & stamp Android versionCode / versionName
+      - name: Sync Capacitor, configure Google OAuth deep link & stamp version
         env:
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps --no-audit --no-fund
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/browser --legacy-peer-deps --no-audit --no-fund
           if [ ! -d android ]; then
             npx cap add android
           fi
           npx cap sync android
+          node scripts/configure-android-manifest.mjs
           # Stamp incremented versionCode & versionName so Android upgrades in-place without uninstalling
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/g" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
@@ -117,9 +118,14 @@ jobs:
               -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
-            cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}.apk"
+            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+              cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}.apk"
+            else
+              echo "ERROR: Signed app-release.apk was not generated!" >&2
+              exit 1
+            fi
           else
-            echo "NOTE: Set ANDROID_KEYSTORE_BASE64 secret for consistent in-place Android updates without reinstalling."
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set. Building debug APK (add keystore secrets for seamless in-place updates without 'App not installed')."
             cd android
             ./gradlew assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "../release-apk/GlassDesk-v${VERSION_NAME}-debug.apk"

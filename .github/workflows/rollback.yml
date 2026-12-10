@@ -104,11 +104,14 @@ jobs:
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps --no-audit --no-fund
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/browser --legacy-peer-deps --no-audit --no-fund
           if [ ! -d android ]; then
             npx cap add android
           fi
           npx cap sync android
+          if [ -f scripts/configure-android-manifest.mjs ]; then
+            node scripts/configure-android-manifest.mjs
+          fi
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/g" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
           chmod +x android/gradlew

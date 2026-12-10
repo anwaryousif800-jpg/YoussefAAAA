@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Download, Sparkles, X } from 'lucide-react';
 import { APP_VERSION_NAME } from '../lib/appVersion';
-import type { AppReleaseInfo } from '../lib/updateManager';
+import {
+  triggerNativeApkDownloadAndInstall,
+  type AppReleaseInfo,
+} from '../lib/updateManager';
 import type { PlatformType } from '../types/remote';
 
 interface UpdateBannerProps {
@@ -11,12 +14,31 @@ interface UpdateBannerProps {
 }
 
 export const UpdateBanner: React.FC<UpdateBannerProps> = ({ release, platform, onDismiss }) => {
+  const [downloadingNative, setDownloadingNative] = useState(false);
+
   const downloadHref =
     platform === 'windows' && release.exeDownloadUrl
       ? release.exeDownloadUrl
       : release.apkDownloadUrl || release.exeDownloadUrl;
 
   const isSafeHttps = downloadHref.startsWith('https://');
+  const canUseNativeInstaller =
+    typeof window !== 'undefined' &&
+    Boolean(window.Capacitor?.Plugins?.GlassDeskUpdater?.downloadAndInstallApk) &&
+    isSafeHttps &&
+    downloadHref.toLowerCase().endsWith('.apk');
+
+  const handleNativeUpdateClick = async () => {
+    setDownloadingNative(true);
+    try {
+      const started = await triggerNativeApkDownloadAndInstall(downloadHref, release.versionName);
+      if (!started) {
+        window.open(downloadHref, '_blank', 'noopener,noreferrer');
+      }
+    } finally {
+      setDownloadingNative(false);
+    }
+  };
 
   return (
     <div
@@ -37,21 +59,33 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ release, platform, o
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        {isSafeHttps && (
-          <a
-            href={downloadHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[40px] whitespace-nowrap transition-colors"
+        {canUseNativeInstaller ? (
+          <button
+            type="button"
+            disabled={downloadingNative}
+            onClick={() => void handleNativeUpdateClick()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-bold text-xs min-h-[42px] whitespace-nowrap transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4 shrink-0" />
-            <span>تحميل وتحديث الآن</span>
-          </a>
+            <span>{downloadingNative ? 'بدأ التحميل والتثبيت...' : 'تحميل وتثبيت التحديث الآن'}</span>
+          </button>
+        ) : (
+          isSafeHttps && (
+            <a
+              href={downloadHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[42px] whitespace-nowrap transition-colors"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>تحميل وتحديث الآن</span>
+            </a>
+          )
         )}
         <button
           type="button"
           onClick={onDismiss}
-          className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer"
+          className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 min-h-[42px] min-w-[42px] flex items-center justify-center cursor-pointer"
           aria-label="إخفاء تنبيه التحديث"
         >
           <X className="w-4 h-4" />

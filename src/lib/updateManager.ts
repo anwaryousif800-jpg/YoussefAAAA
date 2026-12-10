@@ -48,9 +48,28 @@ export function saveGithubRepo(repo: string): string {
   const cleaned = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
   if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleaned)) {
     localStorage.setItem(GITHUB_REPO_STORAGE_KEY, cleaned);
+    if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskUpdater?.setGithubRepo) {
+      void window.Capacitor.Plugins.GlassDeskUpdater.setGithubRepo({ repo: cleaned }).catch(() => {});
+    }
     return cleaned;
   }
   return getSavedGithubRepo();
+}
+
+export async function triggerNativeApkDownloadAndInstall(
+  url: string,
+  versionName: string,
+): Promise<boolean> {
+  if (!url.startsWith('https://')) return false;
+  const plugin =
+    typeof window !== 'undefined' ? window.Capacitor?.Plugins?.GlassDeskUpdater : undefined;
+  if (!plugin?.downloadAndInstallApk) return false;
+  try {
+    const res = await plugin.downloadAndInstallApk({ url, versionName });
+    return Boolean(res?.started);
+  } catch {
+    return false;
+  }
 }
 
 export function isValidHttpsUrl(url: string): boolean {
@@ -318,6 +337,15 @@ export async function rollbackToFirestoreRelease(params: {
 }
 
 export async function requestUpdateNotificationPermission(): Promise<'granted' | 'denied' | 'default' | 'unsupported'> {
+  if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskUpdater) {
+    try {
+      await window.Capacitor.Plugins.GlassDeskUpdater.requestNotificationPermission();
+      const status = await window.Capacitor.Plugins.GlassDeskUpdater.getPermissionsStatus();
+      return status.notificationsGranted ? 'granted' : 'default';
+    } catch {
+      // fall through
+    }
+  }
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
@@ -346,9 +374,24 @@ export async function notifyUserOfUpdate(release: AppReleaseInfo, force = false)
   }
 
   const title = `تحديث جديد لـ GlassDesk (v${release.versionName})`;
-  const body = 'نسخة أحدث متاحة الآن — اضغط للتحميل والتحديث بدون حذف بياناتك.';
+  const body = 'نسخة أحدث متاحة الآن — اضغط للتحميل والتثبيت المباشر بدون حذف بياناتك.';
 
-  // 1. Native Capacitor Android notification bridge if running inside APK
+  // 1. Native Capacitor Android GlassDeskUpdater clickable notification (starts DownloadManager + auto-install)
+  if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskUpdater?.showUpdateNotification) {
+    try {
+      await window.Capacitor.Plugins.GlassDeskUpdater.showUpdateNotification({
+        title,
+        body,
+        downloadUrl: release.apkDownloadUrl,
+        versionName: release.versionName,
+      });
+      return true;
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 2. Fallback native bridge
   if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskRemote?.showUpdateNotification) {
     try {
       await window.Capacitor.Plugins.GlassDeskRemote.showUpdateNotification({
@@ -362,7 +405,7 @@ export async function notifyUserOfUpdate(release: AppReleaseInfo, force = false)
     }
   }
 
-  // 2. Standard Web Notification API (Android Chrome / Samsung Browser / Desktop / Electron)
+  // 3. Standard Web Notification API (Android Chrome / Samsung Browser / Desktop / Electron)
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
       const n = new Notification(title, {

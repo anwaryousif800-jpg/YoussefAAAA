@@ -16,9 +16,16 @@ import { FileTransferView } from './components/FileTransferView';
 import { BuildExportView } from './components/BuildExportView';
 import { LaunchReadinessView } from './components/LaunchReadinessView';
 import { UpdateBanner } from './components/UpdateBanner';
+import { ApkAuthBridgeScreen } from './components/ApkAuthBridgeScreen';
+import {
+  ANDROID_PERMISSIONS_ONBOARDING_KEY,
+  AndroidPermissionsModal,
+} from './components/AndroidPermissionsModal';
+import { isApkAuthBridgePage } from './lib/apkAuthBridge';
 import { APP_VERSION_CODE, APP_VERSION_NAME, isNewerRelease } from './lib/appVersion';
 import {
   checkGithubLatestRelease,
+  getSavedGithubRepo,
   notifyUserOfUpdate,
   subscribeToFirestoreRelease,
   type AppReleaseInfo,
@@ -70,11 +77,31 @@ const GlassDeskShell: React.FC = () => {
   const [githubRelease, setGithubRelease] = useState<AppReleaseInfo | null>(null);
   const [dismissedUpdateCode, setDismissedUpdateCode] = useState<number | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [showAndroidPermsModal, setShowAndroidPermsModal] = useState(false);
 
   const engineRef = useRef<GlassDeskSessionEngine | null>(null);
 
   useEffect(() => {
     installGlobalObservability();
+
+    // Inside Android APK: sync configured GitHub repo to native WorkManager and prompt permissions on first launch
+    const updater = window.Capacitor?.Plugins?.GlassDeskUpdater;
+    if (updater) {
+      void updater.setGithubRepo({ repo: getSavedGithubRepo() }).catch(() => {});
+      const alreadyOnboarded =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem(ANDROID_PERMISSIONS_ONBOARDING_KEY) === '1';
+      if (!alreadyOnboarded) {
+        void updater
+          .getPermissionsStatus()
+          .then((st) => {
+            if (!st.notificationsGranted || !st.installPackagesGranted) {
+              setShowAndroidPermsModal(true);
+            }
+          })
+          .catch(() => {});
+      }
+    }
   }, []);
 
   const latestRelease: AppReleaseInfo | null = (() => {
@@ -371,7 +398,9 @@ const GlassDeskShell: React.FC = () => {
         />
       </div>
 
-      {!authReady ? (
+      {isApkAuthBridgePage() ? (
+        <ApkAuthBridgeScreen />
+      ) : !authReady ? (
         <div className="min-h-screen flex items-center justify-center">
           <div className="glass-panel rounded-3xl px-8 py-6 text-sm text-slate-200">
             جاري التحقق من جلسة Firebase...
@@ -513,6 +542,7 @@ const GlassDeskShell: React.FC = () => {
                 availableUpdate={availableUpdate}
                 checkingUpdates={checkingUpdates}
                 onCheckUpdates={handleManualCheckUpdates}
+                onOpenAndroidPermissions={() => setShowAndroidPermsModal(true)}
               />
             )}
 
@@ -545,6 +575,11 @@ const GlassDeskShell: React.FC = () => {
           </nav>
         </div>
       )}
+
+      <AndroidPermissionsModal
+        open={showAndroidPermsModal}
+        onClose={() => setShowAndroidPermsModal(false)}
+      />
     </div>
   );
 };

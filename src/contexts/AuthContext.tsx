@@ -6,6 +6,7 @@ import {
   onAuthStateChanged,
   signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -42,6 +43,14 @@ import {
 } from '../lib/nativeBridge';
 import { idempotencyGuard, rateLimiter } from '../lib/rateLimiter';
 import { recordObservabilityEvent, type ObservabilityEvent } from '../lib/observability';
+import {
+  buildApkAuthBridgeUrl,
+  createApkAuthState,
+  decodeManualAuthCode,
+  isCapacitorNativeApp,
+  parseApkDeepLink,
+  verifyAndConsumeApkAuthState,
+} from '../lib/apkAuthBridge';
 import type {
   DeviceRecord,
   FileTransferRecord,
@@ -55,7 +64,8 @@ interface AuthContextValue {
   authLoading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
-  signInWithGoogleIdToken: (idToken: string) => Promise<void>;
+  signInWithGoogleCredentials: (idToken: string, accessToken?: string) => Promise<void>;
+  completeManualApkAuthCode: (code: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   localDevice: {
     deviceId: string;
@@ -101,7 +111,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [transfersLoading, setTransfersLoading] = useState(true);
   const [errorLogs, setErrorLogs] = useState<ObservabilityEvent[]>([]);
 
-  const localIdentity = useMemo(() => getOrCreateLocalDeviceIdentity(), []);
+  const localIdentity = useMemo(() => getOrCreateLocalDeviceIdentity(user?.uid), [user?.uid]);
   const platform = useMemo(() => detectPlatform(), []);
   const runtime = useMemo(() => detectRuntime(), []);
   const [localDeviceName, setLocalDeviceName] = useState<string>(() => {
@@ -198,11 +208,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `devices/${devId}`);
+        recordObservabilityEvent({
+          source: 'firestore',
+          severity: 'warn',
+          error: err,
+          context: `bootstrapDevice:${devId}`,
+        });
       }
     };
 
-    void bootstrapUserAndDevice();
+    void bootstrapUserAndDevice().catch((err) => {
+      recordObservabilityEvent({
+        source: 'firestore',
+        severity: 'warn',
+        error: err,
+        context: 'bootstrapUserAndDevice',
+      });
+    });
 
     // Mark offline best-effort on unload
     const handleBeforeUnload = () => {
@@ -353,7 +375,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, user, localIdentity.deviceId, localIdentity.pairingCode, platform, screenResolution]);
 
-  const signInWithGoogleIdToken = useCallback(async (idToken: string) => {
+  const signInWithGoogleCredentials = useCallback(async (idToken: string, accessToken = '') => {
     const limitCheck = rateLimiter.check('google_signin');
     if (!limitCheck.allowed) {
       setAuthError(
@@ -368,7 +390,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await idempotencyGuard.run(
         'google_signin_credential',
         async () => {
-          const credential = GoogleAuthProvider.credential(idToken);
+          const credential = GoogleAuthProvider.credential(
+            idToken || null,
+            accessToken || null,
+          );
           await signInWithCredential(auth, credential);
         },
         1500,
@@ -378,13 +403,70 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         source: 'auth',
         severity: 'warn',
         error: err,
-        context: 'signInWithGoogleIdToken',
+        context: 'signInWithGoogleCredentials',
       });
       setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
     } finally {
       setAuthLoading(false);
     }
   }, []);
+
+  // Listen for Capacitor Android deep-link return (`glassdesk://auth#id_token=...`)
+  useEffect(() => {
+    if (!isCapacitorNativeApp()) return;
+    const appPlugin = window.Capacitor?.Plugins?.App;
+    if (!appPlugin) return;
+
+    let active = true;
+    const handleIncomingUrl = async (rawUrl?: string) => {
+      if (!active || !rawUrl) return;
+      const parsed = parseApkDeepLink(rawUrl);
+      if (!parsed) return;
+
+      if (!verifyAndConsumeApkAuthState(parsed.state)) {
+        setAuthError('انتهت صلاحية جلسة الربط الأمنية. اضغط على تسجيل الدخول بحساب Google مرة أخرى.');
+        return;
+      }
+
+      try {
+        await window.Capacitor?.Plugins?.Browser?.close?.();
+      } catch {
+        // Ignore if browser tab already closed
+      }
+      await signInWithGoogleCredentials(parsed.idToken, parsed.accessToken);
+    };
+
+    // Handle cold-start deep links
+    if (appPlugin.getLaunchUrl) {
+      void appPlugin.getLaunchUrl().then((launch) => {
+        if (launch?.url) void handleIncomingUrl(launch.url);
+      });
+    }
+
+    // Handle warm-start deep links while app is running in background
+    const listenerHandlePromise = Promise.resolve(
+      appPlugin.addListener('appUrlOpen', (event) => {
+        void handleIncomingUrl(event.url);
+      }),
+    );
+
+    return () => {
+      active = false;
+      void listenerHandlePromise.then((h) => h?.remove?.());
+    };
+  }, [signInWithGoogleCredentials]);
+
+  const completeManualApkAuthCode = useCallback(
+    async (code: string) => {
+      const parsed = decodeManualAuthCode(code);
+      if (!parsed) {
+        setAuthError('رمز الربط غير صحيح. تأكد من نسخه بالكامل من صفحة المتصفح ثم أعد المحاولة.');
+        return;
+      }
+      await signInWithGoogleCredentials(parsed.idToken, parsed.accessToken);
+    },
+    [signInWithGoogleCredentials],
+  );
 
   const signInWithGoogle = useCallback(async () => {
     const limitCheck = rateLimiter.check('google_signin');
@@ -395,12 +477,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    setAuthLoading(true);
     setAuthError(null);
+
+    // Inside Capacitor Android APK: use Chrome Custom Tabs -> Authorized HTTPS Bridge -> glassdesk://auth
+    if (isCapacitorNativeApp()) {
+      setAuthLoading(true);
+      try {
+        const state = createApkAuthState();
+        const bridgeUrl = buildApkAuthBridgeUrl(state);
+        if (window.Capacitor?.Plugins?.Browser?.open) {
+          await window.Capacitor.Plugins.Browser.open({ url: bridgeUrl });
+        } else {
+          window.open(bridgeUrl, '_system');
+        }
+      } catch (err: unknown) {
+        const sanitized = recordObservabilityEvent({
+          source: 'auth',
+          severity: 'warn',
+          error: err,
+          context: 'capacitorBrowserAuthOpen',
+        });
+        setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
+
+    setAuthLoading(true);
     try {
-      // Call signInWithPopup synchronously inside click gesture to preserve mobile browser opener
+      // On Web & Electron: call signInWithPopup synchronously inside click gesture
       await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+          return;
+        } catch (redirErr) {
+          const sanitized = recordObservabilityEvent({
+            source: 'auth',
+            severity: 'warn',
+            error: redirErr,
+            context: 'signInWithGoogleRedirectFallback',
+          });
+          setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
+          return;
+        }
+      }
+
       const sanitized = recordObservabilityEvent({
         source: 'auth',
         severity: 'warn',
@@ -529,7 +657,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     authLoading,
     authError,
     signInWithGoogle,
-    signInWithGoogleIdToken,
+    signInWithGoogleCredentials,
+    completeManualApkAuthCode,
     signOutUser,
     localDevice: {
       deviceId: localIdentity.deviceId,

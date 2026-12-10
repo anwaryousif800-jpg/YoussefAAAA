@@ -1,58 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { MonitorSmartphone, FolderSync, ShieldCheck, PackageCheck, ArrowLeft } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  MonitorSmartphone,
+  FolderSync,
+  ShieldCheck,
+  PackageCheck,
+  ArrowLeft,
+  KeyRound,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { GOOGLE_OAUTH_CLIENT_ID } from '../lib/firebase';
-import { loadGoogleIdentityScript } from '../lib/googleIdentity';
+import { isCapacitorNativeApp } from '../lib/apkAuthBridge';
 
 export const LoginScreen: React.FC = () => {
-  const { signInWithGoogle, signInWithGoogleIdToken, authLoading, authError } = useAuth();
-  const gsiContainerRef = useRef<HTMLDivElement | null>(null);
-  const [gsiReady, setGsiReady] = useState(false);
+  const { signInWithGoogle, completeManualApkAuthCode, authLoading, authError } = useAuth();
+  const isNativeApk = isCapacitorNativeApp();
+  const [showManualPaste, setShowManualPaste] = useState(false);
+  const [manualCodeInput, setManualCodeInput] = useState('');
 
-  useEffect(() => {
-    if (!GOOGLE_OAUTH_CLIENT_ID) return;
-    let active = true;
-
-    void loadGoogleIdentityScript().then((googleId) => {
-      if (!active || !googleId || !gsiContainerRef.current) return;
-      try {
-        googleId.initialize({
-          client_id: GOOGLE_OAUTH_CLIENT_ID,
-          callback: (response) => {
-            if (response.credential) {
-              void signInWithGoogleIdToken(response.credential);
-            }
-          },
-          ux_mode: 'popup',
-          context: 'signin',
-          auto_select: false,
-          itp_support: true,
-        });
-
-        gsiContainerRef.current.innerHTML = '';
-        const containerWidth = Math.min(
-          360,
-          Math.max(240, gsiContainerRef.current.clientWidth || 320),
-        );
-        googleId.renderButton(gsiContainerRef.current, {
-          type: 'standard',
-          theme: 'outline',
-          size: 'large',
-          text: 'continue_with',
-          shape: 'pill',
-          width: containerWidth,
-          locale: 'ar',
-        });
-        setGsiReady(true);
-      } catch {
-        setGsiReady(false);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [signInWithGoogleIdToken]);
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualCodeInput.trim()) return;
+    await completeManualApkAuthCode(manualCodeInput);
+  };
 
   return (
     <div className="min-h-screen flex items-center justify-center px-4 py-10 relative">
@@ -138,33 +106,11 @@ export const LoginScreen: React.FC = () => {
               </div>
             )}
 
-            {/* Primary Direct Google Identity Button (works cleanly on Samsung Browser & Mobile without sessionStorage handler errors) */}
-            {GOOGLE_OAUTH_CLIENT_ID && (
-              <div className="flex flex-col items-center gap-2">
-                <div
-                  ref={gsiContainerRef}
-                  className="w-full flex justify-center min-h-[44px]"
-                />
-              </div>
-            )}
-
-            {gsiReady && (
-              <div className="flex items-center gap-3 text-xs text-slate-400">
-                <span className="h-px flex-1 bg-white/10" />
-                <span>أو عبر نافذة المتصفح المباشرة</span>
-                <span className="h-px flex-1 bg-white/10" />
-              </div>
-            )}
-
             <button
               type="button"
               onClick={() => void signInWithGoogle()}
               disabled={authLoading}
-              className={`w-full min-h-[50px] px-5 py-3 rounded-2xl font-semibold text-sm flex items-center justify-center gap-3 transition-all disabled:opacity-60 cursor-pointer ${
-                gsiReady
-                  ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white'
-                  : 'bg-white hover:bg-slate-100 active:scale-[0.99] text-slate-950'
-              }`}
+              className="w-full min-h-[54px] px-5 py-3 rounded-2xl bg-white hover:bg-slate-100 active:scale-[0.99] text-slate-950 font-semibold text-sm flex items-center justify-center gap-3 transition-all disabled:opacity-60 cursor-pointer"
             >
               <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -184,15 +130,46 @@ export const LoginScreen: React.FC = () => {
                   d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
                 />
               </svg>
-              <span>
-                {authLoading
-                  ? 'جاري تسجيل الدخول...'
-                  : gsiReady
-                    ? 'تسجيل الدخول السريع (نافذة Firebase)'
-                    : 'المتابعة بحساب Google'}
-              </span>
+              <span>{authLoading ? 'جاري تسجيل الدخول...' : 'المتابعة بحساب Google'}</span>
               <ArrowLeft className="w-4 h-4 shrink-0" />
             </button>
+
+            {isNativeApk && (
+              <div className="space-y-3 pt-2 border-t border-white/10">
+                <p className="text-[11px] text-slate-300 leading-relaxed text-center">
+                  سيفتح متصفح هاتفك الآمن لتوثيق حساب Google ثم يعود تلقائياً إلى التطبيق بدون أخطاء.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setShowManualPaste((prev) => !prev)}
+                  className="w-full py-2 text-xs text-sky-300 hover:text-sky-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{showManualPaste ? 'إخفاء إدخال رمز الربط' : 'لدي رمز ربط سريع من المتصفح'}</span>
+                </button>
+
+                {showManualPaste && (
+                  <form onSubmit={(e) => void handleManualSubmit(e)} className="space-y-2">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={manualCodeInput}
+                      onChange={(e) => setManualCodeInput(e.target.value)}
+                      placeholder="GD-..."
+                      className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3.5 py-2.5 text-xs font-mono-tabular text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 min-h-[44px]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={authLoading || !manualCodeInput.trim()}
+                      className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 font-bold text-xs cursor-pointer"
+                    >
+                      إكمال الدخول برمز الربط
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
 
             <p className="text-xs text-slate-400 text-center leading-relaxed">
               تُحفظ بيانات أجهزتك وجلساتك بشكل آمن في Firestore ولا يمكن لأي مستخدم آخر الاطلاع عليها.
