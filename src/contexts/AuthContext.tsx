@@ -51,6 +51,7 @@ import {
   parseApkDeepLink,
   verifyAndConsumeApkAuthState,
 } from '../lib/apkAuthBridge';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   DeviceRecord,
   FileTransferRecord,
@@ -527,14 +528,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setAuthError(null);
 
-    // Inside Capacitor Android APK: use built-in localhost loopback server (`http://localhost:<port>/auth`)
-    // opened in the phone's full browser — works 24/7 with zero 404s and zero missing-initial-state errors!
+    // Inside Capacitor Android APK:
+    // 1) PRIMARY: Native in-app Android Google Account Picker Sheet (zero external browser!)
+    // 2) FALLBACK: Built-in localhost loopback bridge ONLY if SHA-1 is not yet added in Firebase Console
     if (isCapacitorNativeApp()) {
       setAuthLoading(true);
       try {
+        const updater = window.Capacitor?.Plugins?.GlassDeskUpdater;
+        if (updater?.signInWithGoogleNative) {
+          const nativeRes = await updater.signInWithGoogleNative({
+            webClientId: firebaseConfig.oAuthClientId || '',
+          });
+          if (nativeRes?.ok && nativeRes.idToken) {
+            await signInWithGoogleCredentials(nativeRes.idToken);
+            return;
+          }
+          if (nativeRes?.cancelled) {
+            return;
+          }
+          // If SHA-1 is not registered yet in Firebase Console (status code 10), seamlessly fall back
+        }
+
         const state = createApkAuthState();
-        if (window.Capacitor?.Plugins?.GlassDeskUpdater?.startLocalGoogleAuth) {
-          await window.Capacitor.Plugins.GlassDeskUpdater.startLocalGoogleAuth({ state });
+        if (updater?.startLocalGoogleAuth) {
+          await updater.startLocalGoogleAuth({ state });
         } else {
           const bridgeUrl = buildApkAuthBridgeUrl(state);
           if (window.Capacitor?.Plugins?.Browser?.open) {
@@ -548,7 +565,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           source: 'auth',
           severity: 'warn',
           error: err,
-          context: 'capacitorLocalGoogleAuthStart',
+          context: 'capacitorNativeGoogleAuth',
         });
         setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
       } finally {

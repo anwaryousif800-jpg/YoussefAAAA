@@ -35,7 +35,7 @@ public class UpdateActionReceiver extends BroadcastReceiver {
     }
 
     public static long enqueueApkDownload(Context context, String apkUrl, String versionName) {
-        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+        if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(apkUrl)) {
             return -1L;
         }
 

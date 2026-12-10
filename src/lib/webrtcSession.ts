@@ -37,6 +37,7 @@ const RTC_CONFIG: RTCConfiguration = {
 };
 
 const FILE_CHUNK_SIZE = 48 * 1024; // 48KB safe across WebRTC SCTP mobile/desktop stacks
+const MAX_RECEIVE_FILE_BYTES = 250 * 1024 * 1024; // 250MB in-memory cap to prevent OOM DoS
 
 type FileChannelMessage =
   | { type: 'shared_list'; files: SharedFileItem[] }
@@ -480,25 +481,38 @@ export class GlassDeskSessionEngine {
               void this.sendFile(file);
             }
           } else if (msg.type === 'file_start') {
+            if (!this.allowFiles) return;
+            const declaredSize = Number(msg.fileSize);
+            if (!Number.isFinite(declaredSize) || declaredSize < 0 || declaredSize > MAX_RECEIVE_FILE_BYTES) {
+              this.callbacks.onError('تم رفض ملف وارد لتجاوزه الحد الآمن للحجم (250 MB).');
+              return;
+            }
+            const cleanName = sanitizeString(msg.fileName || 'received_file', BLUEPRINT_LIMITS.FILE_NAME_MAX);
+            const cleanMime = sanitizeString(msg.mimeType || 'application/octet-stream', BLUEPRINT_LIMITS.MIME_TYPE_MAX);
+            const cleanTransferId = sanitizeId(msg.transferId || `rx_${Date.now()}`, 64);
             this.receivingFile = {
-              transferId: msg.transferId,
-              fileName: msg.fileName,
-              fileSize: msg.fileSize,
-              mimeType: msg.mimeType,
+              transferId: cleanTransferId,
+              fileName: cleanName,
+              fileSize: declaredSize,
+              mimeType: cleanMime,
               chunks: [],
               receivedBytes: 0,
               startedAt: Date.now(),
             };
             this.callbacks.onTransferUpdate({
-              transferId: msg.transferId,
-              fileName: msg.fileName,
-              fileSize: msg.fileSize,
+              transferId: cleanTransferId,
+              fileName: cleanName,
+              fileSize: declaredSize,
               transferredBytes: 0,
               direction: 'received',
               status: 'in_progress',
               speedBytesPerSec: 0,
             });
           } else if (msg.type === 'file_complete' && this.receivingFile) {
+            if (!this.allowFiles) {
+              this.receivingFile = null;
+              return;
+            }
             const done = this.receivingFile;
             this.receivingFile = null;
             const blob = new Blob(done.chunks as BlobPart[], { type: done.mimeType });
@@ -530,7 +544,26 @@ export class GlassDeskSessionEngine {
           // Ignore malformed signaling message
         }
       } else if (evt.data instanceof ArrayBuffer && this.receivingFile) {
+        if (!this.allowFiles) {
+          this.receivingFile = null;
+          return;
+        }
         const chunk = new Uint8Array(evt.data);
+        if (this.receivingFile.receivedBytes + chunk.byteLength > MAX_RECEIVE_FILE_BYTES) {
+          const aborted = this.receivingFile;
+          this.receivingFile = null;
+          this.callbacks.onTransferUpdate({
+            transferId: aborted.transferId,
+            fileName: aborted.fileName,
+            fileSize: aborted.fileSize,
+            transferredBytes: aborted.receivedBytes,
+            direction: 'received',
+            status: 'failed',
+            speedBytesPerSec: 0,
+          });
+          this.callbacks.onError('تم إيقاف استقبال الملف لتجاوزه الحد الآمن للحجم (250 MB).');
+          return;
+        }
         this.receivingFile.chunks.push(chunk);
         this.receivingFile.receivedBytes += chunk.byteLength;
         const elapsed = Math.max(0.1, (Date.now() - this.receivingFile.startedAt) / 1000);

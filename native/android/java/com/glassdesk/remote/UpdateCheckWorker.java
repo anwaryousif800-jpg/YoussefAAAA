@@ -125,6 +125,22 @@ public class UpdateCheckWorker extends Worker {
         }
     }
 
+    public static boolean isTrustedGithubDownloadUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL parsed = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(parsed.getProtocol())) return false;
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase() : "";
+            return "github.com".equals(host)
+                    || "api.github.com".equals(host)
+                    || "objects.githubusercontent.com".equals(host)
+                    || "release-assets.githubusercontent.com".equals(host)
+                    || "github-releases.githubusercontent.com".equals(host);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private ReleaseCandidate fetchFromCdnManifest(String repo) {
         String manifestUrl = "https://github.com/" + repo + "/releases/latest/download/latest-release.json";
         String raw = httpGetFollowingRedirects(manifestUrl, false);
@@ -138,7 +154,7 @@ public class UpdateCheckWorker extends Worker {
             if (apkUrl.isEmpty()) {
                 apkUrl = json.optString("apkUrl", "").trim();
             }
-            if (versionName.isEmpty() || !apkUrl.startsWith("https://")) {
+            if (versionName.isEmpty() || !isTrustedGithubDownloadUrl(apkUrl)) {
                 return null;
             }
             if (versionCode <= 0L) {
@@ -172,7 +188,7 @@ public class UpdateCheckWorker extends Worker {
                     if (asset == null) continue;
                     String name = asset.optString("name", "").toLowerCase();
                     String dl = asset.optString("browser_download_url", "");
-                    if (name.endsWith(".apk") && dl.startsWith("https://")) {
+                    if (name.endsWith(".apk") && isTrustedGithubDownloadUrl(dl)) {
                         apkUrl = dl;
                         if (!name.contains("debug")) {
                             break;
@@ -214,7 +230,7 @@ public class UpdateCheckWorker extends Worker {
                         || code == 307
                         || code == 308) {
                     String next = conn.getHeaderField("Location");
-                    if (next == null || !next.startsWith("https://")) {
+                    if (!isTrustedGithubDownloadUrl(next)) {
                         return null;
                     }
                     currentUrl = next;
@@ -252,7 +268,7 @@ public class UpdateCheckWorker extends Worker {
             String apkUrl,
             String versionName
     ) {
-        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+        if (!isTrustedGithubDownloadUrl(apkUrl)) {
             return;
         }
 

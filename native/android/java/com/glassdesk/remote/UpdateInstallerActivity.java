@@ -74,8 +74,8 @@ public class UpdateInstallerActivity extends Activity {
 
         buildUi();
 
-        if (!apkUrl.startsWith("https://")) {
-            showError("رابط التحديث غير صالح.");
+        if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(apkUrl)) {
+            showError("تم حظر رابط تحديث غير موثوق.");
             return;
         }
 
@@ -304,8 +304,8 @@ public class UpdateInstallerActivity extends Activity {
                     || code == 308) {
                 String next = conn.getHeaderField("Location");
                 conn.disconnect();
-                if (next == null || !next.startsWith("https://")) {
-                    throw new IllegalStateException("Invalid redirect target");
+                if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(next)) {
+                    throw new IllegalStateException("Untrusted redirect target blocked");
                 }
                 currentUrl = next;
                 continue;

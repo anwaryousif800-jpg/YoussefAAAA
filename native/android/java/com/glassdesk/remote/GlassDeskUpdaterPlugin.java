@@ -2,6 +2,7 @@ package com.glassdesk.remote;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,13 +12,12 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.work.Constraints;
-import androidx.work.Data;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.NetworkType;
-import androidx.work.OneTimeWorkRequest;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
@@ -25,14 +25,22 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
 
 import java.util.concurrent.TimeUnit;
 
 /**
- * Native Capacitor plugin bridging Android 13+ notification permissions,
- * Install-Unknown-Apps permission, battery optimization exemption,
- * background WorkManager update scheduling, and 1-tap DownloadManager APK install.
+ * Native Capacitor plugin bridging:
+ * 1) In-App Native Android Google Sign-In Account Picker Sheet (GoogleSignInClient -> idToken).
+ * 2) Android 13+ notification permissions, Install-Unknown-Apps permission, battery optimization.
+ * 3) Closed-app WorkManager + AlarmManager update checks & trusted-host APK installer.
  */
 @CapacitorPlugin(name = "GlassDeskUpdater")
 public class GlassDeskUpdaterPlugin extends Plugin {
@@ -60,6 +68,99 @@ public class GlassDeskUpdaterPlugin extends Plugin {
                 request
         );
         UpdateAlarmReceiver.scheduleNextAlarm(context);
+    }
+
+    /**
+     * Launches Android's native in-app Google Account Picker sheet (zero external browser!).
+     * Requires SHA-1 of the APK signing key registered on the Android app (`com.glassdesk.remote`)
+     * in Firebase Console. Returns `{ idToken, email, displayName }` directly to Firebase Auth.
+     */
+    @PluginMethod
+    public void signInWithGoogleNative(PluginCall call) {
+        if (getActivity() == null) {
+            call.reject("Activity unavailable.");
+            return;
+        }
+
+        String webClientId = call.getString("webClientId", "");
+        if (webClientId == null || webClientId.trim().isEmpty()) {
+            int resId = getContext().getResources().getIdentifier(
+                    "glassdesk_google_web_client_id",
+                    "string",
+                    getContext().getPackageName()
+            );
+            if (resId != 0) {
+                webClientId = getContext().getString(resId);
+            }
+        }
+
+        if (webClientId == null || webClientId.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("needsShaSetup", true);
+            ret.put("code", 10);
+            call.resolve(ret);
+            return;
+        }
+
+        GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(webClientId.trim())
+                .requestEmail()
+                .build();
+
+        GoogleSignInClient client = GoogleSignIn.getClient(getActivity(), gso);
+        // Sign out cached picker selection first so Android ALWAYS shows the account chooser dropdown
+        client.signOut().addOnCompleteListener(task -> {
+            if (getActivity() == null) {
+                call.reject("Activity unavailable.");
+                return;
+            }
+            Intent signInIntent = client.getSignInIntent();
+            startActivityForResult(call, signInIntent, "handleGoogleSignInResult");
+        });
+    }
+
+    @ActivityCallback
+    private void handleGoogleSignInResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+
+        if (result.getResultCode() == Activity.RESULT_CANCELED && result.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(result.getData());
+        try {
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            String idToken = account != null ? account.getIdToken() : null;
+            if (idToken == null || idToken.trim().isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("needsShaSetup", true);
+                ret.put("code", 10);
+                call.resolve(ret);
+                return;
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("idToken", idToken);
+            ret.put("email", account.getEmail() != null ? account.getEmail() : "");
+            ret.put("displayName", account.getDisplayName() != null ? account.getDisplayName() : "");
+            call.resolve(ret);
+        } catch (ApiException e) {
+            int statusCode = e.getStatusCode();
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("code", statusCode);
+            // Status 12501 = user cancelled; Status 10 = DEVELOPER_ERROR (SHA-1 missing in Firebase Console)
+            ret.put("cancelled", statusCode == 12501);
+            ret.put("needsShaSetup", statusCode == 10 || statusCode == 12500);
+            call.resolve(ret);
+        }
     }
 
     @PluginMethod
@@ -175,8 +276,8 @@ public class GlassDeskUpdaterPlugin extends Plugin {
     public void downloadAndInstallApk(PluginCall call) {
         String url = call.getString("url", "");
         String versionName = call.getString("versionName", "latest");
-        if (url == null || !url.startsWith("https://")) {
-            call.reject("HTTPS APK URL is required.");
+        if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(url)) {
+            call.reject("Untrusted update download URL blocked.");
             return;
         }
         Intent installerIntent = new Intent(getContext(), UpdateInstallerActivity.class);
@@ -198,6 +299,11 @@ public class GlassDeskUpdaterPlugin extends Plugin {
         String downloadUrl = call.getString("downloadUrl", "");
         String versionName = call.getString("versionName", "latest");
 
+        if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(downloadUrl)) {
+            call.reject("Untrusted update notification URL blocked.");
+            return;
+        }
+
         UpdateCheckWorker.showClickableUpdateNotification(
                 getContext(),
                 title,
@@ -211,13 +317,15 @@ public class GlassDeskUpdaterPlugin extends Plugin {
     }
 
     /**
-     * Starts an ephemeral loopback-only server (`http://localhost:<port>/auth`) inside the APK
-     * and opens it in the phone's full system browser (preserving `window.opener` for Firebase
-     * `signInWithPopup` without any external server 404 or WebView disallowed_useragent error).
+     * Fallback browser loopback bridge used ONLY if SHA-1 is not yet added in Firebase Console.
      */
     @PluginMethod
     public void startLocalGoogleAuth(PluginCall call) {
         String state = call.getString("state", "");
+        if (state == null || state.trim().length() < 12) {
+            call.reject("Valid cryptographic state nonce is required.");
+            return;
+        }
         if (activeAuthServer != null) {
             activeAuthServer.stop();
             activeAuthServer = null;
@@ -226,7 +334,7 @@ public class GlassDeskUpdaterPlugin extends Plugin {
         try {
             activeAuthServer = new LocalAuthBridgeServer(
                     getContext(),
-                    state,
+                    state.trim(),
                     (idToken, accessToken, returnedState) -> {
                         JSObject payload = new JSObject();
                         payload.put("idToken", idToken);
@@ -234,7 +342,6 @@ public class GlassDeskUpdaterPlugin extends Plugin {
                         payload.put("state", returnedState);
                         notifyListeners("googleAuthCallback", payload, true);
 
-                        // Bring GlassDesk MainActivity straight back to foreground
                         try {
                             Intent bringToFront = new Intent(getContext(), MainActivity.class);
                             bringToFront.addFlags(
@@ -257,7 +364,7 @@ public class GlassDeskUpdaterPlugin extends Plugin {
             );
 
             int port = activeAuthServer.start();
-            String authUrl = "http://localhost:" + port + "/auth?state=" + Uri.encode(state != null ? state : "");
+            String authUrl = "http://localhost:" + port + "/auth?state=" + Uri.encode(state.trim());
 
             Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
             browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

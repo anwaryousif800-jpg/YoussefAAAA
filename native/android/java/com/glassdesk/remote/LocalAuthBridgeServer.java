@@ -123,6 +123,8 @@ public class LocalAuthBridgeServer {
                     : fullPath;
 
             int contentLength = 0;
+            String hostHeader = "";
+            String originHeader = "";
             for (int i = 1; i < lines.length; i++) {
                 String lower = lines[i].toLowerCase();
                 if (lower.startsWith("content-length:")) {
@@ -131,7 +133,24 @@ public class LocalAuthBridgeServer {
                     } catch (NumberFormatException ignored) {
                         contentLength = 0;
                     }
+                } else if (lower.startsWith("host:")) {
+                    hostHeader = lines[i].substring(5).trim().toLowerCase();
+                } else if (lower.startsWith("origin:")) {
+                    originHeader = lines[i].substring(7).trim().toLowerCase();
                 }
+            }
+
+            // Block DNS rebinding by requiring exact loopback Host header
+            String allowedHost1 = "localhost:" + boundPort;
+            String allowedHost2 = "127.0.0.1:" + boundPort;
+            if (!allowedHost1.equals(hostHeader) && !allowedHost2.equals(hostHeader)) {
+                writeResponse(
+                        out,
+                        "403 Forbidden",
+                        "text/plain; charset=utf-8",
+                        "Forbidden Host".getBytes(StandardCharsets.UTF_8)
+                );
+                return;
             }
 
             if ("GET".equals(method) && ("/".equals(pathOnly) || "/auth".equals(pathOnly))) {
@@ -141,6 +160,21 @@ public class LocalAuthBridgeServer {
             }
 
             if ("POST".equals(method) && "/callback".equals(pathOnly)) {
+                // Block cross-site POST attempts from arbitrary websites
+                String allowedOrigin1 = "http://localhost:" + boundPort;
+                String allowedOrigin2 = "http://127.0.0.1:" + boundPort;
+                if (!originHeader.isEmpty()
+                        && !allowedOrigin1.equals(originHeader)
+                        && !allowedOrigin2.equals(originHeader)) {
+                    writeResponse(
+                            out,
+                            "403 Forbidden",
+                            "application/json; charset=utf-8",
+                            "{\"ok\":false}".getBytes(StandardCharsets.UTF_8)
+                    );
+                    return;
+                }
+
                 int safeLen = Math.min(Math.max(contentLength, 0), 65_536);
                 byte[] bodyBytes = readFixedBytes(in, safeLen);
                 String bodyStr = new String(bodyBytes, StandardCharsets.UTF_8);
@@ -151,7 +185,8 @@ public class LocalAuthBridgeServer {
                 String state = json.optString("state", "").trim();
 
                 if ((idToken.isEmpty() && accessToken.isEmpty())
-                        || (!expectedState.isEmpty() && !expectedState.equals(state))) {
+                        || expectedState.isEmpty()
+                        || !expectedState.equals(state)) {
                     writeResponse(
                             out,
                             "400 Bad Request",

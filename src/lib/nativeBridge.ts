@@ -48,6 +48,17 @@ declare global {
             downloadUrl: string;
             versionName: string;
           }) => Promise<{ ok: boolean }>;
+          signInWithGoogleNative?: (payload?: {
+            webClientId?: string;
+          }) => Promise<{
+            ok: boolean;
+            idToken?: string;
+            email?: string;
+            displayName?: string;
+            cancelled?: boolean;
+            needsShaSetup?: boolean;
+            code?: number;
+          }>;
           startLocalGoogleAuth?: (payload: {
             state: string;
           }) => Promise<{ started: boolean; port: number }>;
@@ -61,9 +72,19 @@ declare global {
           ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
         };
         GlassDeskRemote?: {
-          startScreenCapture: () => Promise<{ granted: boolean }>;
+          startScreenCapture: () => Promise<{ granted: boolean; width?: number; height?: number }>;
+          stopScreenCapture?: () => Promise<{ stopped: boolean }>;
           injectEvent: (payload: Record<string, unknown>) => Promise<{ ok: boolean }>;
           requestAccessibilityPermission: () => Promise<{ enabled: boolean }>;
+          addListener?: (
+            eventName: 'screenFrame' | 'screenCaptureStopped',
+            listenerFunc: (event: {
+              dataUrl?: string;
+              width?: number;
+              height?: number;
+              stopped?: boolean;
+            }) => void,
+          ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
           showUpdateNotification?: (payload: {
             title: string;
             body: string;
@@ -188,15 +209,102 @@ export async function captureLocalScreen(): Promise<MediaStream> {
     }
   }
 
-  // 2. Capacitor Android APK native MediaProjection warm-up
-  if (window.Capacitor?.Plugins?.GlassDeskRemote) {
-    await window.Capacitor.Plugins.GlassDeskRemote.startScreenCapture();
+  // 2. Capacitor Android APK native MediaProjection -> offscreen canvas WebRTC MediaStream
+  const remotePlugin = window.Capacitor?.Plugins?.GlassDeskRemote;
+  if (
+    window.Capacitor?.isNativePlatform?.() &&
+    remotePlugin?.startScreenCapture &&
+    typeof document !== 'undefined'
+  ) {
+    const res = await remotePlugin.startScreenCapture();
+    if (!res?.granted) {
+      throw new Error('لم يتم منح صلاحية مشاركة الشاشة. اضغط «البدء الآن» عند ظهور نافذة أندرويد.');
+    }
+
+    const width = Math.max(360, res.width || 720);
+    const height = Math.max(480, res.height || 1280);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      await remotePlugin.stopScreenCapture?.().catch(() => {});
+      throw new Error('تعذر تهيئة طبقة بث الشاشة المحلية.');
+    }
+
+    // Paint initial dark backdrop so WebRTC video encoder starts immediately
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, width, height);
+
+    const stream = canvas.captureStream(15);
+    let stopped = false;
+    let painting = false;
+
+    const frameHandle = remotePlugin.addListener
+      ? await Promise.resolve(
+          remotePlugin.addListener('screenFrame', (evt) => {
+            if (stopped || painting || !evt?.dataUrl) return;
+            if (!evt.dataUrl.startsWith('data:image/jpeg;base64,')) return;
+            painting = true;
+            const img = new Image();
+            img.onload = () => {
+              if (!stopped) {
+                if (evt.width && evt.height && (canvas.width !== evt.width || canvas.height !== evt.height)) {
+                  canvas.width = evt.width;
+                  canvas.height = evt.height;
+                }
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              }
+              painting = false;
+            };
+            img.onerror = () => {
+              painting = false;
+            };
+            img.src = evt.dataUrl;
+          }),
+        )
+      : null;
+
+    const cleanupNativeCapture = () => {
+      if (stopped) return;
+      stopped = true;
+      void frameHandle?.remove?.();
+      void stoppedHandle?.remove?.();
+      void remotePlugin.stopScreenCapture?.().catch(() => {});
+    };
+
+    const stoppedHandle = remotePlugin.addListener
+      ? await Promise.resolve(
+          remotePlugin.addListener('screenCaptureStopped', () => {
+            cleanupNativeCapture();
+            stream.getTracks().forEach((t) => {
+              try {
+                t.stop();
+              } catch {
+                // ignore
+              }
+            });
+          }),
+        )
+      : null;
+
+    // Hook track.stop() so stopping a WebRTC session always stops MediaProjection cleanly
+    stream.getTracks().forEach((track) => {
+      const origStop = track.stop.bind(track);
+      track.stop = () => {
+        cleanupNativeCapture();
+        origStop();
+      };
+      track.addEventListener('ended', cleanupNativeCapture);
+    });
+
+    return stream;
   }
 
-  // 3. Standard WebRTC Screen Capture API (Chrome Desktop, Edge, Android Chrome / WebView with MediaProjection)
+  // 3. Standard WebRTC Screen Capture API (Chrome Desktop, Edge)
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
     throw new Error(
-      'مشاركة الشاشة تتطلب متصفح Chrome/Edge حديث على الكمبيوتر، أو تشغيل تطبيق Capacitor APK على أندرويد بصلاحية MediaProjection.',
+      'مشاركة الشاشة تتطلب متصفح Chrome/Edge حديث على الكمبيوتر، أو أحدث نسخة من تطبيق GlassDesk APK على أندرويد.',
     );
   }
 

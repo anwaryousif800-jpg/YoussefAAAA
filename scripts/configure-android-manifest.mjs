@@ -17,9 +17,16 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
 ];
 
-const UPDATER_COMPONENTS = `        <activity
+const UPDATER_COMPONENTS = `        <service
+            android:name=".ScreenCaptureService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <activity
             android:name=".UpdateInstallerActivity"
             android:exported="false"
             android:launchMode="singleTop"
@@ -57,17 +64,28 @@ const UPDATER_COMPONENTS = `        <activity
             </intent-filter>
         </receiver>`;
 
-const WORK_MANAGER_DEP = '    implementation "androidx.work:work-runtime:2.9.1"';
+const GRADLE_DEPS = [
+  '    implementation "androidx.work:work-runtime:2.9.1"',
+  '    implementation "com.google.android.gms:play-services-auth:21.2.0"',
+];
 const APK_FILE_PATH_ENTRY = '    <external-files-path name="apk_updates" path="Download/" />';
 
 /**
  * Idempotently configures AndroidManifest.xml with:
- * 1) `glassdesk://auth` deep-link intent-filter on MainActivity for native Google OAuth return.
- * 2) Required runtime permissions (POST_NOTIFICATIONS, REQUEST_INSTALL_PACKAGES, BOOT_COMPLETED, BATTERY_OPTIMIZATIONS, WAKE_LOCK).
- * 3) UpdateInstallerActivity, UpdateAlarmReceiver, BootReceiver, UpdateActionReceiver & DownloadCompleteReceiver.
+ * 1) `android:allowBackup="false"` to prevent ADB backup extraction of local auth/state.
+ * 2) `glassdesk://auth` deep-link intent-filter on MainActivity for fallback Google OAuth return.
+ * 3) Required runtime permissions (notifications, install packages, boot, wake lock, foreground mediaProjection).
+ * 4) ScreenCaptureService, UpdateInstallerActivity, UpdateAlarmReceiver, BootReceiver, UpdateActionReceiver & DownloadCompleteReceiver.
  */
 export function patchAndroidManifestXml(xml) {
   let updated = xml;
+
+  // Harden android:allowBackup="false" on <application>
+  if (updated.includes('android:allowBackup="true"')) {
+    updated = updated.replace('android:allowBackup="true"', 'android:allowBackup="false"');
+  } else if (!updated.includes('android:allowBackup=')) {
+    updated = updated.replace(/<application\b/, '<application android:allowBackup="false"');
+  }
 
   for (const perm of REQUIRED_PERMISSIONS) {
     if (!updated.includes(perm)) {
@@ -89,7 +107,7 @@ export function patchAndroidManifestXml(xml) {
       updated.slice(activityCloseIdx);
   }
 
-  if (!updated.includes('android:name=".UpdateInstallerActivity"')) {
+  if (!updated.includes('android:name=".ScreenCaptureService"')) {
     const appCloseIdx = updated.lastIndexOf('</application>');
     if (appCloseIdx === -1) {
       throw new Error('Could not find closing </application> tag in AndroidManifest.xml');
@@ -104,18 +122,21 @@ export function patchAndroidManifestXml(xml) {
 }
 
 /**
- * Idempotently adds Jetpack WorkManager dependency to android/app/build.gradle.
+ * Idempotently adds Jetpack WorkManager & Google Play Services Auth dependencies to android/app/build.gradle.
  */
 export function patchAppBuildGradle(gradle) {
-  if (gradle.includes('androidx.work:work-runtime')) {
-    return gradle;
-  }
-  const depsMatch = /dependencies\s*\{/.exec(gradle);
+  let updated = gradle;
+  const depsMatch = /dependencies\s*\{/.exec(updated);
   if (!depsMatch) {
     throw new Error('Could not find dependencies block in android/app/build.gradle');
   }
+  const missing = GRADLE_DEPS.filter((dep) => {
+    const artifact = dep.split('"')[1].split(':').slice(0, 2).join(':');
+    return !updated.includes(artifact);
+  });
+  if (missing.length === 0) return updated;
   const insertAt = depsMatch.index + depsMatch[0].length;
-  return `${gradle.slice(0, insertAt)}\n${WORK_MANAGER_DEP}${gradle.slice(insertAt)}`;
+  return `${updated.slice(0, insertAt)}\n${missing.join('\n')}${updated.slice(insertAt)}`;
 }
 
 /**
@@ -148,18 +169,34 @@ export function buildApkAuthHtml(templateHtml, firebaseConfigObj) {
   );
 }
 
-function generateApkAuthAsset(rootDir) {
-  const templatePath = path.resolve(rootDir, 'native/android/apk-auth.template.html');
+/**
+ * Generates Android XML string resource containing the public Google OAuth Web Client ID
+ * used by native in-app Google Sign-In (`GoogleSignInOptions.requestIdToken`).
+ */
+export function buildGoogleAuthStringsXml(firebaseConfigObj) {
+  const clientId = String(firebaseConfigObj.oAuthClientId || '')
+    .trim()
+    .replace(/[<>&"']/g, '');
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n</resources>\n`;
+}
+
+function generateApkAuthAssets(rootDir) {
   const configPath = path.resolve(rootDir, 'firebase-applet-config.json');
-  if (!fs.existsSync(templatePath) || !fs.existsSync(configPath)) return;
-
-  const template = fs.readFileSync(templatePath, 'utf8');
+  if (!fs.existsSync(configPath)) return;
   const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  const rendered = buildApkAuthHtml(template, firebaseConfig);
 
-  const outPath = path.resolve(rootDir, 'android/app/src/main/assets/apk-auth.html');
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, rendered, 'utf8');
+  const templatePath = path.resolve(rootDir, 'native/android/apk-auth.template.html');
+  if (fs.existsSync(templatePath)) {
+    const template = fs.readFileSync(templatePath, 'utf8');
+    const rendered = buildApkAuthHtml(template, firebaseConfig);
+    const outPath = path.resolve(rootDir, 'android/app/src/main/assets/apk-auth.html');
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, rendered, 'utf8');
+  }
+
+  const valuesOutPath = path.resolve(rootDir, 'android/app/src/main/res/values/glassdesk_auth.xml');
+  fs.mkdirSync(path.dirname(valuesOutPath), { recursive: true });
+  fs.writeFileSync(valuesOutPath, buildGoogleAuthStringsXml(firebaseConfig), 'utf8');
 }
 
 function copyNativeJavaSources(rootDir) {
@@ -218,7 +255,7 @@ if (isMain) {
 
   copyNativeJavaSources(rootDir);
   copyNativeDrawables(rootDir);
-  generateApkAuthAsset(rootDir);
+  generateApkAuthAssets(rootDir);
 
-  console.log('Configured AndroidManifest, WorkManager Gradle dep, FileProvider paths, drawables, apk-auth.html, and native Java updater classes.');
+  console.log('Configured AndroidManifest, WorkManager & Play Services Auth deps, MediaProjection service, FileProvider paths, drawables, and native Java classes.');
 }

@@ -164,9 +164,11 @@ test('Release version comparator detects newer APK versionCode and semver accura
   assert.equal(isNewerRelease(99, '1.0.0', 100, '1.0.0'), false);
 });
 
-test('Update download URL validator enforces HTTPS and rejects unsafe schemes', () => {
+test('Update download URL validator enforces trusted GitHub HTTPS hosts and rejects unsafe schemes', () => {
   assert.equal(isValidHttpsUrl('https://github.com/anwaryousif800-jpg/hausefAAAA/releases/latest'), true);
+  assert.equal(isValidHttpsUrl('https://objects.githubusercontent.com/github-production-release-asset/app.apk'), true);
   assert.equal(isValidHttpsUrl(''), true);
+  assert.equal(isValidHttpsUrl('https://evil.example.com/fake-update.apk'), false);
   assert.equal(isValidHttpsUrl('http://insecure.example.com/app.apk'), false);
   assert.equal(isValidHttpsUrl('javascript:alert(1)'), false);
 });
@@ -193,10 +195,10 @@ test('Android APK Google Auth deep-link bridge passes tokens in fragment and rou
   assert.equal(decodeManualAuthCode('invalid-code'), null);
 });
 
-test('Android project configurator patches Manifest, Gradle WorkManager, FileProvider, and native Java updater files idempotently', () => {
+test('Android project configurator patches Manifest, Gradle WorkManager & Play Auth, MediaProjection, allowBackup=false, and native Java files idempotently', () => {
   const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+    <application android:allowBackup="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -207,12 +209,17 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
 </manifest>`;
 
   const once = patchAndroidManifestXml(sampleManifest);
+  assert.ok(once.includes('android:allowBackup="false"'));
+  assert.equal(once.includes('android:allowBackup="true"'), false);
   assert.ok(once.includes('android:scheme="glassdesk"'));
   assert.ok(once.includes('android:host="auth"'));
   assert.ok(once.includes('android.permission.POST_NOTIFICATIONS'));
   assert.ok(once.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
   assert.ok(once.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
   assert.ok(once.includes('android.permission.WAKE_LOCK'));
+  assert.ok(once.includes('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION'));
+  assert.ok(once.includes('android:name=".ScreenCaptureService"'));
+  assert.ok(once.includes('android:foregroundServiceType="mediaProjection"'));
   assert.ok(once.includes('android:name=".UpdateInstallerActivity"'));
   assert.ok(once.includes('android:name=".UpdateAlarmReceiver"'));
   assert.ok(once.includes('android:name=".BootReceiver"'));
@@ -223,6 +230,7 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
   const sampleGradle = `dependencies {\n    implementation project(':capacitor-android')\n}\n`;
   const patchedGradle = patchAppBuildGradle(sampleGradle);
   assert.ok(patchedGradle.includes('androidx.work:work-runtime:2.9.1'));
+  assert.ok(patchedGradle.includes('com.google.android.gms:play-services-auth:21.2.0'));
   assert.equal(patchAppBuildGradle(patchedGradle), patchedGradle, 'Gradle patching must be idempotent');
 
   const samplePaths = `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="c" path="." />\n</paths>\n`;
@@ -234,6 +242,8 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
   for (const file of [
     'MainActivity.java',
     'GlassDeskUpdaterPlugin.java',
+    'GlassDeskRemotePlugin.java',
+    'ScreenCaptureService.java',
     'LocalAuthBridgeServer.java',
     'UpdateCheckWorker.java',
     'UpdateAlarmReceiver.java',
@@ -242,7 +252,7 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
     'UpdateActionReceiver.java',
     'DownloadCompleteReceiver.java',
   ]) {
-    assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater file: ${file}`);
+    assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater/remote file: ${file}`);
   }
 
   assert.ok(
@@ -264,6 +274,10 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
   assert.ok(renderedHtml.includes(firebaseCfg.authDomain));
   assert.ok(renderedHtml.includes("fetch('/callback'"));
   assert.ok(renderedHtml.includes('glassdesk://auth#'));
+
+  const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
+  assert.ok(electronMain.includes('sandbox: true'));
+  assert.ok(electronMain.includes("mainWindow.webContents.on('will-navigate'"));
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {

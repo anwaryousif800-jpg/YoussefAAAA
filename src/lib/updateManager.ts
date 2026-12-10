@@ -56,11 +56,29 @@ export function saveGithubRepo(repo: string): string {
   return getSavedGithubRepo();
 }
 
+const TRUSTED_RELEASE_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
+
+export function isTrustedReleaseDownloadUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' && TRUSTED_RELEASE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export async function triggerNativeApkDownloadAndInstall(
   url: string,
   versionName: string,
 ): Promise<boolean> {
-  if (!url.startsWith('https://')) return false;
+  if (!isTrustedReleaseDownloadUrl(url)) return false;
   const plugin =
     typeof window !== 'undefined' ? window.Capacitor?.Plugins?.GlassDeskUpdater : undefined;
   if (!plugin?.downloadAndInstallApk) return false;
@@ -74,12 +92,7 @@ export async function triggerNativeApkDownloadAndInstall(
 
 export function isValidHttpsUrl(url: string): boolean {
   if (!url) return true;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return isTrustedReleaseDownloadUrl(url);
 }
 
 interface GithubReleasePayload {
