@@ -38,6 +38,12 @@ declare global {
           requestBatteryOptimizationExemption: () => Promise<{ opened: boolean }>;
           setGithubRepo: (payload: { repo: string }) => Promise<{ ok: boolean }>;
           checkNowInBackground: (payload?: { force?: boolean }) => Promise<{ enqueued: boolean }>;
+          fetchLatestRelease?: (payload?: { repo?: string }) => Promise<{
+            found: boolean;
+            versionName?: string;
+            versionCode?: number;
+            apkDownloadUrl?: string;
+          }>;
           downloadAndInstallApk: (payload: {
             url: string;
             versionName: string;
@@ -47,6 +53,14 @@ declare global {
             body: string;
             downloadUrl: string;
             versionName: string;
+          }) => Promise<{ ok: boolean }>;
+          saveAuthSession?: (payload: { refreshToken: string }) => Promise<{ ok: boolean }>;
+          clearAuthSession?: () => Promise<{ ok: boolean }>;
+          startRealtimeNotifications?: () => Promise<{ ok: boolean }>;
+          showGeneralNotification?: (payload: {
+            messageId: string;
+            title: string;
+            body: string;
           }) => Promise<{ ok: boolean }>;
           signInWithGoogleNative?: (payload?: {
             webClientId?: string;

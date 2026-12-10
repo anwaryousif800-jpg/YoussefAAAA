@@ -29,11 +29,15 @@ export const AndroidPermissionsModal: React.FC<AndroidPermissionsModalProps> = (
     if (!plugin?.getPermissionsStatus) return;
     try {
       const res = await plugin.getPermissionsStatus();
+      const notifGranted = Boolean(res.notificationsGranted);
       setStatus({
-        notificationsGranted: Boolean(res.notificationsGranted),
+        notificationsGranted: notifGranted,
         installPackagesGranted: Boolean(res.installPackagesGranted),
         batteryOptimizationIgnored: Boolean(res.batteryOptimizationIgnored),
       });
+      if (notifGranted) {
+        void plugin.startRealtimeNotifications?.().catch(() => {});
+      }
     } catch {
       // ignore
     }

@@ -50,7 +50,7 @@ public class UpdateCheckWorker extends Worker {
     private static final Pattern BUILD_NUMBER_PATTERN =
             Pattern.compile("Build\\s+(\\d+)", Pattern.CASE_INSENSITIVE);
 
-    private static class ReleaseCandidate {
+    static class ReleaseCandidate {
         final String versionName;
         final long versionCode;
         final String apkUrl;
@@ -72,57 +72,73 @@ public class UpdateCheckWorker extends Worker {
         Context context = getApplicationContext();
         // Always ensure AlarmManager wakeup stays armed even if the OS cleared alarms
         UpdateAlarmReceiver.scheduleNextAlarm(context);
+        GlassDeskNotificationService.startIfPermitted(context);
 
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String repo = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO);
-        if (repo == null || !repo.matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
-            repo = DEFAULT_GITHUB_REPO;
-        }
-
+        boolean forceNotify = getInputData().getBoolean("force", false);
         try {
-            // 1. Primary (Zero API rate limit): CDN-hosted latest-release.json
-            ReleaseCandidate candidate = fetchFromCdnManifest(repo);
-
-            // 2. Fallback: GitHub REST Releases API
-            if (candidate == null) {
-                candidate = fetchFromGithubApi(repo);
-            }
-
-            if (candidate == null || candidate.apkUrl == null || candidate.apkUrl.isEmpty()) {
-                return Result.success();
-            }
-
-            long installedCode = getInstalledVersionCode(context);
-            String installedName = getInstalledVersionName(context);
-
-            boolean isNewer = candidate.versionCode > installedCode
-                    || compareSemver(candidate.versionName, installedName) > 0;
-
-            if (!isNewer) {
-                return Result.success();
-            }
-
-            String notifyKey = candidate.versionName + ":" + candidate.versionCode;
-            boolean forceNotify = getInputData().getBoolean("force", false);
-            String lastNotified = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
-            if (!forceNotify && notifyKey.equals(lastNotified)) {
-                return Result.success();
-            }
-
-            prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, notifyKey).apply();
-
-            showClickableUpdateNotification(
-                    context,
-                    "تحديث جديد لـ GlassDesk (v" + candidate.versionName + ")",
-                    "اضغط للتحميل والتثبيت المباشر فوق التطبيق بدون حذف بياناتك.",
-                    candidate.apkUrl,
-                    candidate.versionName
-            );
-
+            checkForUpdatesNow(context, forceNotify);
             return Result.success();
         } catch (Exception e) {
             return Result.retry();
         }
+    }
+
+    /**
+     * Fetches the newest release directly from GitHub CDN (`latest-release.json`, zero API rate limit)
+     * with fallback to GitHub REST Releases API.
+     */
+    static ReleaseCandidate fetchLatestReleaseCandidate(String repo) {
+        if (repo == null || !repo.matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
+            repo = DEFAULT_GITHUB_REPO;
+        }
+        // 1. Primary (Zero API rate limit): CDN-hosted latest-release.json
+        ReleaseCandidate candidate = fetchFromCdnManifest(repo);
+        // 2. Fallback: GitHub REST Releases API
+        if (candidate == null) {
+            candidate = fetchFromGithubApi(repo);
+        }
+        return candidate;
+    }
+
+    /**
+     * Shared automatic GitHub Releases update check invoked by both WorkManager
+     * and the 24/7 GlassDeskNotificationService.
+     */
+    public static boolean checkForUpdatesNow(Context context, boolean forceNotify) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String repo = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO);
+        ReleaseCandidate candidate = fetchLatestReleaseCandidate(repo);
+
+        if (candidate == null || candidate.apkUrl == null || candidate.apkUrl.isEmpty()) {
+            return false;
+        }
+
+        long installedCode = getInstalledVersionCode(context);
+        String installedName = getInstalledVersionName(context);
+
+        boolean isNewer = candidate.versionCode > installedCode
+                || compareSemver(candidate.versionName, installedName) > 0;
+
+        if (!isNewer) {
+            return false;
+        }
+
+        String notifyKey = candidate.versionName + ":" + candidate.versionCode;
+        String lastNotified = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
+        if (!forceNotify && notifyKey.equals(lastNotified)) {
+            return false;
+        }
+
+        prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, notifyKey).apply();
+
+        showClickableUpdateNotification(
+                context,
+                "تحديث جديد لـ GlassDesk (v" + candidate.versionName + ")",
+                "اضغط للتحميل والتثبيت المباشر فوق التطبيق بدون حذف بياناتك.",
+                candidate.apkUrl,
+                candidate.versionName
+        );
+        return true;
     }
 
     public static boolean isTrustedGithubDownloadUrl(String rawUrl) {
@@ -133,15 +149,13 @@ public class UpdateCheckWorker extends Worker {
             String host = parsed.getHost() != null ? parsed.getHost().toLowerCase() : "";
             return "github.com".equals(host)
                     || "api.github.com".equals(host)
-                    || "objects.githubusercontent.com".equals(host)
-                    || "release-assets.githubusercontent.com".equals(host)
-                    || "github-releases.githubusercontent.com".equals(host);
+                    || host.endsWith(".githubusercontent.com");
         } catch (Exception e) {
             return false;
         }
     }
 
-    private ReleaseCandidate fetchFromCdnManifest(String repo) {
+    private static ReleaseCandidate fetchFromCdnManifest(String repo) {
         String manifestUrl = "https://github.com/" + repo + "/releases/latest/download/latest-release.json";
         String raw = httpGetFollowingRedirects(manifestUrl, false);
         if (raw == null || raw.isEmpty()) return null;
@@ -166,10 +180,24 @@ public class UpdateCheckWorker extends Worker {
         }
     }
 
-    private ReleaseCandidate fetchFromGithubApi(String repo) {
+    private static ReleaseCandidate fetchFromGithubApi(String repo) {
         String apiUrl = "https://api.github.com/repos/" + repo + "/releases/latest";
         String raw = httpGetFollowingRedirects(apiUrl, true);
-        if (raw == null || raw.isEmpty()) return null;
+        if (raw == null || raw.isEmpty()) {
+            // Fallback to /releases?per_page=1 in case newest release was tagged as prerelease
+            String listRaw = httpGetFollowingRedirects(
+                    "https://api.github.com/repos/" + repo + "/releases?per_page=1",
+                    true
+            );
+            if (listRaw == null || listRaw.isEmpty()) return null;
+            try {
+                JSONArray arr = new JSONArray(listRaw);
+                if (arr.length() == 0) return null;
+                raw = arr.getJSONObject(0).toString();
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
 
         try {
             JSONObject json = new JSONObject(raw);
@@ -229,11 +257,15 @@ public class UpdateCheckWorker extends Worker {
                         || code == HttpURLConnection.HTTP_SEE_OTHER
                         || code == 307
                         || code == 308) {
-                    String next = conn.getHeaderField("Location");
-                    if (!isTrustedGithubDownloadUrl(next)) {
+                    String rawNext = conn.getHeaderField("Location");
+                    if (rawNext == null || rawNext.trim().isEmpty()) {
                         return null;
                     }
-                    currentUrl = next;
+                    String resolvedNext = new URL(url, rawNext.trim()).toString();
+                    if (!isTrustedGithubDownloadUrl(resolvedNext)) {
+                        return null;
+                    }
+                    currentUrl = resolvedNext;
                     continue;
                 }
 

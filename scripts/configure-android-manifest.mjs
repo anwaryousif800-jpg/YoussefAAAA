@@ -19,6 +19,7 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+  'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
 ];
 
 const UPDATER_COMPONENTS = `        <service
@@ -26,6 +27,11 @@ const UPDATER_COMPONENTS = `        <service
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+        <service
+            android:name=".GlassDeskNotificationService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <activity
             android:name=".UpdateInstallerActivity"
             android:exported="false"
@@ -68,7 +74,10 @@ const GRADLE_DEPS = [
   '    implementation "androidx.work:work-runtime:2.9.1"',
   '    implementation "com.google.android.gms:play-services-auth:21.2.0"',
 ];
-const APK_FILE_PATH_ENTRY = '    <external-files-path name="apk_updates" path="Download/" />';
+const APK_FILE_PATH_ENTRIES = [
+  '    <external-files-path name="apk_updates" path="Download/" />',
+  '    <external-files-path name="all_external_files" path="." />',
+];
 
 /**
  * Idempotently configures AndroidManifest.xml with:
@@ -143,13 +152,17 @@ export function patchAppBuildGradle(gradle) {
  * Idempotently ensures FileProvider exposes ExternalFilesDir(DIRECTORY_DOWNLOADS) for APK installs.
  */
 export function patchFilePathsXml(xml) {
-  if (xml.includes('name="apk_updates"')) {
-    return xml;
+  let updated = xml;
+  if (!updated.includes('</paths>')) {
+    return `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n${APK_FILE_PATH_ENTRIES.join('\n')}\n</paths>\n`;
   }
-  if (!xml.includes('</paths>')) {
-    return `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n${APK_FILE_PATH_ENTRY}\n</paths>\n`;
+  for (const entry of APK_FILE_PATH_ENTRIES) {
+    const nameMatch = /name="([^"]+)"/.exec(entry);
+    if (nameMatch && !updated.includes(`name="${nameMatch[1]}"`)) {
+      updated = updated.replace(/<\/paths>/, `${entry}\n</paths>`);
+    }
   }
-  return xml.replace(/<\/paths>/, `${APK_FILE_PATH_ENTRY}\n</paths>`);
+  return updated;
 }
 
 /**
@@ -174,10 +187,15 @@ export function buildApkAuthHtml(templateHtml, firebaseConfigObj) {
  * used by native in-app Google Sign-In (`GoogleSignInOptions.requestIdToken`).
  */
 export function buildGoogleAuthStringsXml(firebaseConfigObj) {
-  const clientId = String(firebaseConfigObj.oAuthClientId || '')
-    .trim()
-    .replace(/[<>&"']/g, '');
-  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n</resources>\n`;
+  const clean = (val) =>
+    String(val || '')
+      .trim()
+      .replace(/[<>&"']/g, '');
+  const clientId = clean(firebaseConfigObj.oAuthClientId);
+  const apiKey = clean(firebaseConfigObj.apiKey);
+  const projectId = clean(firebaseConfigObj.projectId);
+  const databaseId = clean(firebaseConfigObj.firestoreDatabaseId || '(default)');
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n    <string name="glassdesk_firebase_api_key" translatable="false">${apiKey}</string>\n    <string name="glassdesk_firebase_project_id" translatable="false">${projectId}</string>\n    <string name="glassdesk_firebase_database_id" translatable="false">${databaseId}</string>\n</resources>\n`;
 }
 
 function generateApkAuthAssets(rootDir) {

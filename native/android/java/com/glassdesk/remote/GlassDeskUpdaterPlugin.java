@@ -273,6 +273,25 @@ public class GlassDeskUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void fetchLatestRelease(PluginCall call) {
+        String repo = call.getString("repo", UpdateCheckWorker.DEFAULT_GITHUB_REPO);
+        new Thread(() -> {
+            UpdateCheckWorker.ReleaseCandidate candidate =
+                    UpdateCheckWorker.fetchLatestReleaseCandidate(repo);
+            JSObject ret = new JSObject();
+            if (candidate != null) {
+                ret.put("found", true);
+                ret.put("versionName", candidate.versionName);
+                ret.put("versionCode", candidate.versionCode);
+                ret.put("apkDownloadUrl", candidate.apkUrl);
+            } else {
+                ret.put("found", false);
+            }
+            call.resolve(ret);
+        }).start();
+    }
+
+    @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
         String url = call.getString("url", "");
         String versionName = call.getString("versionName", "latest");
@@ -310,6 +329,52 @@ public class GlassDeskUpdaterPlugin extends Plugin {
                 body,
                 downloadUrl,
                 versionName
+        );
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveAuthSession(PluginCall call) {
+        String refreshToken = call.getString("refreshToken", "");
+        if (refreshToken != null && !refreshToken.trim().isEmpty()) {
+            GlassDeskNotificationService.saveRefreshToken(getContext(), refreshToken);
+        }
+        GlassDeskNotificationService.startIfPermitted(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearAuthSession(PluginCall call) {
+        GlassDeskNotificationService.clearAuthTokens(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void startRealtimeNotifications(PluginCall call) {
+        GlassDeskNotificationService.startIfPermitted(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void showGeneralNotification(PluginCall call) {
+        String messageId = call.getString("messageId", "msg_" + System.currentTimeMillis());
+        String title = call.getString("title", "إشعار جديد من GlassDesk");
+        String body = call.getString("body", "");
+
+        GlassDeskNotificationService.markBroadcastNotified(getContext(), messageId);
+        GlassDeskNotificationService.showGeneralNotification(
+                getContext(),
+                messageId,
+                title,
+                body
         );
         JSObject ret = new JSObject();
         ret.put("ok", true);

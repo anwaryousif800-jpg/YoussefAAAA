@@ -21,6 +21,7 @@ public class BootReceiver extends BroadcastReceiver {
             GlassDeskUpdaterPlugin.schedulePeriodicBackgroundChecks(appCtx);
             UpdateAlarmReceiver.scheduleNextAlarm(appCtx);
             UpdateAlarmReceiver.enqueueImmediateCheck(appCtx, false);
+            GlassDeskNotificationService.startIfPermitted(appCtx);
         }
     }
 }

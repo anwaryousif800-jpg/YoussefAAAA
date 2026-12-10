@@ -5,11 +5,13 @@ import {
   Copy,
   Download,
   KeyRound,
+  Megaphone,
   Monitor,
   RefreshCw,
   Send,
   Smartphone,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -20,12 +22,14 @@ import {
 import { FIREBASE_CONFIG_META } from '../lib/firebase';
 import { recordObservabilityEvent } from '../lib/observability';
 import {
+  deleteBroadcastNotification,
   getSavedGithubRepo,
-  publishAppReleaseToFirestore,
   requestUpdateNotificationPermission,
   saveGithubRepo,
+  sendBroadcastNotification,
   triggerNativeApkDownloadAndInstall,
   type AppReleaseInfo,
+  type BroadcastNotification,
 } from '../lib/updateManager';
 import type { PlatformType } from '../types/remote';
 
@@ -36,6 +40,7 @@ interface BuildExportViewProps {
   checkingUpdates: boolean;
   onCheckUpdates: (repoOverride?: string) => Promise<AppReleaseInfo | null>;
   onOpenAndroidPermissions?: () => void;
+  broadcasts?: BroadcastNotification[];
 }
 
 const KEYSTORE_SETUP_COMMANDS = `# 1. إنشاء مفتاح توقيع دائم مرة واحدة فقط على جهازك (احتفظ بالملف في مكان آمن)
@@ -110,6 +115,7 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
   checkingUpdates,
   onCheckUpdates,
   onOpenAndroidPermissions,
+  broadcasts = [],
 }) => {
   const { user } = useAuth();
   const [target, setTarget] = useState<'android' | 'windows'>('android');
@@ -123,24 +129,12 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
     return Notification.permission;
   });
 
-  // Admin live release broadcast form state
+  // Admin general broadcast message form state (regular push notifications)
   const isReleaseAdmin = user?.email?.toLowerCase() === RELEASE_ADMIN_EMAIL.toLowerCase();
-  const [pubVersionName, setPubVersionName] = useState<string>(() => {
-    const parts = APP_VERSION_NAME.split('.').map((n) => parseInt(n, 10) || 0);
-    return `${parts[0] ?? 1}.${parts[1] ?? 0}.${(parts[2] ?? 0) + 1}`;
-  });
-  const [pubVersionCode, setPubVersionCode] = useState<string>(String(APP_VERSION_CODE + 1));
-  const [pubApkUrl, setPubApkUrl] = useState<string>(
-    () => `https://github.com/${getSavedGithubRepo()}/releases/latest`,
-  );
-  const [pubExeUrl, setPubExeUrl] = useState<string>(
-    () => `https://github.com/${getSavedGithubRepo()}/releases/latest`,
-  );
-  const [pubNotes, setPubNotes] = useState<string>(
-    'تحديث جديد يحسّن الأداء والاستقرار ويثبّت فوق النسخة الحالية بدون حذف بياناتك.',
-  );
-  const [publishing, setPublishing] = useState(false);
-  const [publishFeedback, setPublishFeedback] = useState<{
+  const [msgTitle, setMsgTitle] = useState<string>('');
+  const [msgBody, setMsgBody] = useState<string>('');
+  const [sendingMsg, setSendingMsg] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState<{
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
@@ -191,37 +185,36 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
     setNotifStatus(perm);
   };
 
-  const handlePublishRelease = async (e: React.FormEvent) => {
+  const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !isReleaseAdmin) return;
-    setPublishFeedback(null);
-    setPublishing(true);
+    setSendFeedback(null);
+    setSendingMsg(true);
     try {
-      await publishAppReleaseToFirestore({
+      await sendBroadcastNotification({
         publisherUid: user.uid,
-        versionName: pubVersionName,
-        versionCode: Number(pubVersionCode) || APP_VERSION_CODE + 1,
-        apkDownloadUrl: pubApkUrl.trim(),
-        exeDownloadUrl: pubExeUrl.trim(),
-        releaseNotes: pubNotes.trim(),
+        title: msgTitle.trim(),
+        body: msgBody.trim(),
       });
-      setPublishFeedback({
+      setMsgTitle('');
+      setMsgBody('');
+      setSendFeedback({
         kind: 'ok',
-        text: `تم إرسال إشعار التحديث v${pubVersionName} فوراً لجميع الأجهزة المثبّت عليها التطبيق.`,
+        text: 'تم إرسال الإشعار بنجاح — سيصل لجميع المستخدمين على هواتفهم حتى والتطبيق مغلق.',
       });
     } catch (err) {
       const sanitized = recordObservabilityEvent({
         source: 'firestore',
         severity: 'error',
         error: err,
-        context: 'publishAppRelease',
+        context: 'sendBroadcastNotification',
       });
-      setPublishFeedback({
+      setSendFeedback({
         kind: 'err',
         text: `${sanitized.userMessage} (${sanitized.refCode})`,
       });
     } finally {
-      setPublishing(false);
+      setSendingMsg(false);
     }
   };
 
@@ -233,18 +226,18 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* In-Place APK Updates & Release Notifications Panel */}
+      {/* In-Place APK Updates & Automatic Release Notifications Panel */}
       <section className="glass-panel rounded-3xl p-6 md:p-8 space-y-6">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
           <div className="space-y-1.5">
             <p className="text-xs text-emerald-300">
-              تحديث فوق النسخة المثبّتة بدون حذف البيانات
+              تحديث تلقائي بالكامل بدون أي إرسال يدوي · يعمل حتى والتطبيق مغلق
             </p>
             <h2 className="font-display text-2xl font-bold text-white">
-              التحديثات التلقائية وإشعارات الإصدارات الجديدة
+              التحديثات التلقائية والإشعارات الفورية
             </h2>
             <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-              يتحقق التطبيق تلقائياً من GitHub Releases وقناة Firebase الفورية. عند صدور نسخة أحدث، يصلك إشعار على الهاتف لتحميل الـ APK وتثبيته مباشرة فوق التطبيق بدون مسحه أو فقدان بياناتك.
+              بمجرد رفع أي تحديث جديد على GitHub، ترصده خدمة الإشعارات الفورية تلقائياً وترسل إشعاراً للهواتف حتى والتطبيق مغلق تماماً، ليتحمّل ويُثبّت مباشرة فوق التطبيق بدون حذف بياناتك.
             </p>
           </div>
 
@@ -398,111 +391,99 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
 
             {isReleaseAdmin && (
               <form
-                onSubmit={(e) => void handlePublishRelease(e)}
+                onSubmit={(e) => void handleSendBroadcast(e)}
                 className="pt-5 border-t border-white/10 space-y-3"
               >
                 <div className="space-y-0.5">
-                  <h3 className="text-sm font-semibold text-white">
-                    إرسال إشعار تحديث فوري للموبايل (للمالك فقط)
+                  <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Megaphone className="w-4 h-4 text-sky-300 shrink-0" />
+                    <span>إرسال إشعار عام للجميع (للمالك فقط)</span>
                   </h3>
-                  <p className="text-xs text-slate-400">
-                    ينشر رقم الإصدار الجديد ورابط التحميل في Firebase ليصل إشعار التحديث فوراً لكل جهاز مفتوح عليه التطبيق.
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    أرسل رسالة أو تنبيهاً عادياً ليصل كإشعار فوري على هواتف جميع المستخدمين حتى والتطبيق مغلق (بينما التحديثات تُرسل تلقائياً من GitHub).
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label htmlFor="pub-ver-name" className="block text-[11px] text-slate-300">
-                      رقم الإصدار (versionName)
-                    </label>
-                    <input
-                      id="pub-ver-name"
-                      type="text"
-                      dir="ltr"
-                      required
-                      value={pubVersionName}
-                      onChange={(e) => setPubVersionName(e.target.value)}
-                      className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-400 min-h-[42px]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="pub-ver-code" className="block text-[11px] text-slate-300">
-                      رقم البناء (versionCode)
-                    </label>
-                    <input
-                      id="pub-ver-code"
-                      type="number"
-                      dir="ltr"
-                      required
-                      min={1}
-                      value={pubVersionCode}
-                      onChange={(e) => setPubVersionCode(e.target.value)}
-                      className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-400 min-h-[42px]"
-                    />
-                  </div>
-                </div>
-
                 <div className="space-y-1">
-                  <label htmlFor="pub-apk-url" className="block text-[11px] text-slate-300">
-                    رابط تحميل ملف APK (HTTPS)
+                  <label htmlFor="broadcast-title" className="block text-[11px] text-slate-300">
+                    عنوان الإشعار
                   </label>
                   <input
-                    id="pub-apk-url"
-                    type="url"
-                    dir="ltr"
+                    id="broadcast-title"
+                    type="text"
                     required
-                    value={pubApkUrl}
-                    onChange={(e) => setPubApkUrl(e.target.value)}
-                    className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-400 min-h-[42px]"
+                    maxLength={100}
+                    value={msgTitle}
+                    onChange={(e) => setMsgTitle(e.target.value)}
+                    placeholder="مثال: تعليمات هامة من إدارة التطبيق"
+                    className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 min-h-[42px]"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="pub-exe-url" className="block text-[11px] text-slate-300">
-                    رابط تحميل ملف EXE (اختياري HTTPS)
-                  </label>
-                  <input
-                    id="pub-exe-url"
-                    type="url"
-                    dir="ltr"
-                    value={pubExeUrl}
-                    onChange={(e) => setPubExeUrl(e.target.value)}
-                    className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs font-mono-tabular text-white focus:outline-none focus:border-emerald-400 min-h-[42px]"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="pub-notes" className="block text-[11px] text-slate-300">
-                    ملاحظات التحديث للمستخدم
+                  <label htmlFor="broadcast-body" className="block text-[11px] text-slate-300">
+                    نص الرسالة
                   </label>
                   <textarea
-                    id="pub-notes"
-                    rows={2}
-                    value={pubNotes}
-                    onChange={(e) => setPubNotes(e.target.value)}
-                    className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    id="broadcast-body"
+                    rows={3}
+                    required
+                    maxLength={500}
+                    value={msgBody}
+                    onChange={(e) => setMsgBody(e.target.value)}
+                    placeholder="اكتب نص الإشعار الذي سيظهر على شاشة الهاتف..."
+                    className="w-full rounded-xl bg-white/[0.06] border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  disabled={publishing}
+                  disabled={sendingMsg || !msgTitle.trim() || !msgBody.trim()}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs min-h-[44px] cursor-pointer disabled:opacity-60 transition-colors"
                 >
                   <Send className="w-4 h-4" />
-                  <span>{publishing ? 'جاري النشر...' : 'نشر إشعار التحديث الآن'}</span>
+                  <span>{sendingMsg ? 'جاري الإرسال...' : 'إرسال الإشعار الآن'}</span>
                 </button>
 
-                {publishFeedback && (
+                {sendFeedback && (
                   <p
                     className={`text-xs ${
-                      publishFeedback.kind === 'ok' ? 'text-emerald-300' : 'text-rose-300'
+                      sendFeedback.kind === 'ok' ? 'text-emerald-300' : 'text-rose-300'
                     }`}
                   >
-                    {publishFeedback.text}
+                    {sendFeedback.text}
                   </p>
                 )}
               </form>
+            )}
+
+            {broadcasts.length > 0 && (
+              <div className="pt-5 border-t border-white/10 space-y-2.5">
+                <h3 className="text-xs font-semibold text-slate-200">آخر الإشعارات المرسلة</h3>
+                <div className="divide-y divide-white/10">
+                  {broadcasts.slice(0, 5).map((item) => (
+                    <div key={item.broadcastId} className="py-2.5 flex items-start justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">{item.title}</div>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">{item.body}</p>
+                        <div className="text-[10px] text-slate-400 font-mono-tabular">
+                          {new Date(item.createdAtIso).toLocaleString('ar-EG')}
+                        </div>
+                      </div>
+                      {isReleaseAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => void deleteBroadcastNotification(item.broadcastId)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-white/10 shrink-0 cursor-pointer"
+                          aria-label="حذف الإشعار"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>

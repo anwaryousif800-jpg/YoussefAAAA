@@ -287,6 +287,7 @@ public class UpdateInstallerActivity extends Activity {
     private void downloadApkFollowingRedirects(String initialUrl, File outFile) throws Exception {
         String currentUrl = initialUrl;
         HttpURLConnection conn = null;
+        boolean connectedOk = false;
 
         for (int hops = 0; hops < 8; hops++) {
             URL url = new URL(currentUrl);
@@ -294,7 +295,7 @@ public class UpdateInstallerActivity extends Activity {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater/2.0");
+            conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater/2.1");
 
             int code = conn.getResponseCode();
             if (code == HttpURLConnection.HTTP_MOVED_TEMP
@@ -302,12 +303,16 @@ public class UpdateInstallerActivity extends Activity {
                     || code == HttpURLConnection.HTTP_SEE_OTHER
                     || code == 307
                     || code == 308) {
-                String next = conn.getHeaderField("Location");
+                String rawNext = conn.getHeaderField("Location");
                 conn.disconnect();
-                if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(next)) {
+                if (rawNext == null || rawNext.trim().isEmpty()) {
+                    throw new IllegalStateException("Empty redirect target");
+                }
+                String resolvedNext = new URL(url, rawNext.trim()).toString();
+                if (!UpdateCheckWorker.isTrustedGithubDownloadUrl(resolvedNext)) {
                     throw new IllegalStateException("Untrusted redirect target blocked");
                 }
-                currentUrl = next;
+                currentUrl = resolvedNext;
                 continue;
             }
 
@@ -315,11 +320,12 @@ public class UpdateInstallerActivity extends Activity {
                 conn.disconnect();
                 throw new IllegalStateException("HTTP " + code);
             }
+            connectedOk = true;
             break;
         }
 
-        if (conn == null) {
-            throw new IllegalStateException("No connection");
+        if (conn == null || !connectedOk) {
+            throw new IllegalStateException("Too many redirects");
         }
 
         try {

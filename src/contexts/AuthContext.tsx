@@ -146,6 +146,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const uid = user.uid;
 
+    // Sync Firebase refreshToken to Android 24/7 Foreground Notification Service so normal messages
+    // arrive even when GlassDesk is completely closed.
+    const updater = window.Capacitor?.Plugins?.GlassDeskUpdater;
+    if (updater?.saveAuthSession && user.refreshToken) {
+      void updater.saveAuthSession({ refreshToken: user.refreshToken }).catch(() => {});
+    }
+
     const bootstrapUserAndDevice = async () => {
       // 1. Sync /users/{uid}
       const userRef = doc(db, 'users', uid);
@@ -620,6 +627,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: serverTimestamp(),
       }).catch(() => {});
     }
+    void window.Capacitor?.Plugins?.GlassDeskUpdater?.clearAuthSession?.().catch(() => {});
     await signOut(auth);
   }, [user, localIdentity.deviceId, screenResolution]);
 

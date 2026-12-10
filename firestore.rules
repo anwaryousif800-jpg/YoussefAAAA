@@ -177,6 +177,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBroadcastNotification(data, broadcastId) {
+      return data.keys().hasAll([
+          'broadcastId', 'messageId', 'title', 'body', 'publishedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'broadcastId', 'messageId', 'title', 'body', 'publishedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.broadcastId is string && data.broadcastId.size() >= 1 && data.broadcastId.size() <= 64 && data.broadcastId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.broadcastId == broadcastId
+        && data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 64 && data.messageId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 && data.publishedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.publishedByUid == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 4. Collection: /users/{userId} (PII strictly owner-only)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
@@ -407,6 +425,27 @@ service cloud.firestore {
           'releaseNotes', 'publishedByUid', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // 10. Collection: /broadcasts/{broadcastId} (General Broadcast Messages — Admin-Write Only)
+    match /broadcasts/{broadcastId} {
+      allow get: if isSignedIn() && isValidId(broadcastId);
+      allow list: if isSignedIn();
+      allow create: if isReleaseAdmin()
+        && isValidId(broadcastId)
+        && isValidBroadcastNotification(incoming(), broadcastId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isReleaseAdmin()
+        && isValidId(broadcastId)
+        && isValidBroadcastNotification(incoming(), broadcastId)
+        && incoming().broadcastId == existing().broadcastId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'messageId', 'title', 'body', 'publishedByUid', 'updatedAt'
+        ]);
+      allow delete: if isReleaseAdmin() && isValidId(broadcastId);
     }
   }
 }

@@ -26,9 +26,12 @@ import { APP_VERSION_CODE, APP_VERSION_NAME, isNewerRelease } from './lib/appVer
 import {
   checkGithubLatestRelease,
   getSavedGithubRepo,
+  notifyUserOfBroadcast,
   notifyUserOfUpdate,
+  subscribeToBroadcastNotifications,
   subscribeToFirestoreRelease,
   type AppReleaseInfo,
+  type BroadcastNotification,
 } from './lib/updateManager';
 import { captureLocalScreen } from './lib/nativeBridge';
 import { GlassDeskSessionEngine } from './lib/webrtcSession';
@@ -78,6 +81,8 @@ const GlassDeskShell: React.FC = () => {
   const [dismissedUpdateCode, setDismissedUpdateCode] = useState<number | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [showAndroidPermsModal, setShowAndroidPermsModal] = useState(false);
+  const [broadcasts, setBroadcasts] = useState<BroadcastNotification[]>([]);
+  const initialBroadcastLoadedRef = useRef(false);
 
   const engineRef = useRef<GlassDeskSessionEngine | null>(null);
 
@@ -88,6 +93,7 @@ const GlassDeskShell: React.FC = () => {
     const updater = window.Capacitor?.Plugins?.GlassDeskUpdater;
     if (updater) {
       void updater.setGithubRepo({ repo: getSavedGithubRepo() }).catch(() => {});
+      void updater.startRealtimeNotifications?.().catch(() => {});
       const alreadyOnboarded =
         typeof localStorage !== 'undefined' &&
         localStorage.getItem(ANDROID_PERMISSIONS_ONBOARDING_KEY) === '1';
@@ -130,15 +136,35 @@ const GlassDeskShell: React.FC = () => {
       : null;
 
   useEffect(() => {
-    if (!authReady || !user) return;
-    const unsubscribe = subscribeToFirestoreRelease((rel) => {
+    if (!authReady || !user) {
+      setBroadcasts([]);
+      initialBroadcastLoadedRef.current = false;
+      return;
+    }
+    const unsubscribeRelease = subscribeToFirestoreRelease((rel) => {
       setFirestoreRelease(rel);
+    });
+    const unsubscribeBroadcasts = subscribeToBroadcastNotifications((items) => {
+      setBroadcasts(items);
+      const newest = items[0];
+      if (!newest) return;
+      if (!initialBroadcastLoadedRef.current) {
+        initialBroadcastLoadedRef.current = true;
+        // On first load, notify only if the newest message was posted within the last 10 minutes
+        const ageMs = Date.now() - new Date(newest.createdAtIso).getTime();
+        if (ageMs < 10 * 60 * 1000) {
+          void notifyUserOfBroadcast(newest);
+        }
+      } else {
+        void notifyUserOfBroadcast(newest);
+      }
     });
     void checkGithubLatestRelease().then((rel) => {
       if (rel) setGithubRelease(rel);
     });
     return () => {
-      unsubscribe();
+      unsubscribeRelease();
+      unsubscribeBroadcasts();
     };
   }, [authReady, user]);
 
@@ -559,6 +585,7 @@ const GlassDeskShell: React.FC = () => {
                 checkingUpdates={checkingUpdates}
                 onCheckUpdates={handleManualCheckUpdates}
                 onOpenAndroidPermissions={() => setShowAndroidPermsModal(true)}
+                broadcasts={broadcasts}
               />
             )}
 

@@ -1,12 +1,15 @@
 import {
   collection,
+  deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -56,19 +59,24 @@ export function saveGithubRepo(repo: string): string {
   return getSavedGithubRepo();
 }
 
-const TRUSTED_RELEASE_HOSTS = new Set([
-  'github.com',
-  'api.github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'github-releases.githubusercontent.com',
-]);
+export interface BroadcastNotification {
+  broadcastId: string;
+  messageId: string;
+  title: string;
+  body: string;
+  publishedByUid: string;
+  createdAtIso: string;
+}
+
+const LAST_BROADCAST_NOTIFIED_KEY = 'glassdesk_last_broadcast_id_v1';
 
 export function isTrustedReleaseDownloadUrl(url: string): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' && TRUSTED_RELEASE_HOSTS.has(parsed.hostname.toLowerCase());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'github.com' || host === 'api.github.com' || host.endsWith('.githubusercontent.com');
   } catch {
     return false;
   }
@@ -135,18 +143,55 @@ function mapGithubRelease(json: GithubReleasePayload): AppReleaseInfo | null {
 }
 
 /**
- * Checks GitHub Releases API for the newest published APK/EXE release.
+ * Checks GitHub Releases for the newest published APK/EXE release.
+ * On Android APK, uses the native plugin first (fetches GitHub CDN latest-release.json directly
+ * with zero CORS issues and zero 60/hr mobile-carrier API rate limits).
  */
 export async function checkGithubLatestRelease(repo = getSavedGithubRepo()): Promise<AppReleaseInfo | null> {
   if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo)) return null;
+
+  const nativeFetcher =
+    typeof window !== 'undefined' ? window.Capacitor?.Plugins?.GlassDeskUpdater?.fetchLatestRelease : undefined;
+  if (nativeFetcher) {
+    try {
+      const nativeRes = await nativeFetcher({ repo });
+      if (nativeRes?.found && nativeRes.versionName && nativeRes.apkDownloadUrl) {
+        return {
+          releaseId: `gh_v${nativeRes.versionName.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+          versionName: nativeRes.versionName,
+          versionCode: Number(nativeRes.versionCode || 100),
+          apkDownloadUrl: nativeRes.apkDownloadUrl,
+          exeDownloadUrl: `https://github.com/${repo}/releases/latest`,
+          releaseNotes: 'تحديث جديد لتحسين الأداء والاستقرار بدون حذف بياناتك.',
+          source: 'github',
+          publishedAtIso: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // fall through to web fetch
+    }
+  }
 
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
     });
-    if (!res.ok) return null;
-    const json = (await res.json()) as GithubReleasePayload;
-    return mapGithubRelease(json);
+    if (res.ok) {
+      const json = (await res.json()) as GithubReleasePayload;
+      return mapGithubRelease(json);
+    }
+    if (res.status === 404) {
+      const listRes = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=1`, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (listRes.ok) {
+        const list = (await listRes.json()) as GithubReleasePayload[];
+        if (Array.isArray(list) && list[0]) {
+          return mapGithubRelease(list[0]);
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -431,6 +476,150 @@ export async function notifyUserOfUpdate(release: AppReleaseInfo, force = false)
       const n = new Notification(title, {
         body,
         tag: `glassdesk-update-${release.versionCode}`,
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Sends a normal broadcast notification message (title + body) to all signed-in users.
+ * Writes both `/broadcasts/latest` (polled 24/7 by Android Foreground Service even when closed)
+ * and `/broadcasts/msg_<timestamp>` (message history log).
+ */
+export async function sendBroadcastNotification(params: {
+  publisherUid: string;
+  title: string;
+  body: string;
+}): Promise<string> {
+  const cleanTitle = sanitizeString(params.title, 100);
+  const cleanBody = sanitizeString(params.body, 500);
+  if (!cleanTitle || !cleanBody) {
+    throw new Error('يرجى كتابة عنوان الإشعار ونص الرسالة قبل الإرسال.');
+  }
+
+  const rand = Math.random().toString(36).slice(2, 6);
+  const messageId = `msg_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+
+  try {
+    const latestRef = doc(db, 'broadcasts', 'latest');
+    const latestSnap = await getDoc(latestRef);
+    if (!latestSnap.exists()) {
+      await setDoc(latestRef, {
+        broadcastId: 'latest',
+        messageId,
+        title: cleanTitle,
+        body: cleanBody,
+        publishedByUid: params.publisherUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(latestRef, {
+        messageId,
+        title: cleanTitle,
+        body: cleanBody,
+        publishedByUid: params.publisherUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await setDoc(doc(db, 'broadcasts', messageId), {
+      broadcastId: messageId,
+      messageId,
+      title: cleanTitle,
+      body: cleanBody,
+      publishedByUid: params.publisherUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return messageId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'broadcasts/latest');
+    throw err;
+  }
+}
+
+export async function deleteBroadcastNotification(broadcastId: string): Promise<void> {
+  if (!broadcastId || broadcastId === 'latest') return;
+  try {
+    await deleteDoc(doc(db, 'broadcasts', broadcastId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `broadcasts/${broadcastId}`);
+  }
+}
+
+/**
+ * Subscribes in real time to general broadcast notifications from `/broadcasts`.
+ */
+export function subscribeToBroadcastNotifications(
+  onMessages: (messages: BroadcastNotification[]) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'broadcasts'), orderBy('updatedAt', 'desc'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: BroadcastNotification[] = [];
+      snap.forEach((docSnap) => {
+        if (docSnap.id === 'latest') return;
+        const data = docSnap.data();
+        const millis = data.createdAt?.toMillis?.() ?? data.updatedAt?.toMillis?.();
+        items.push({
+          broadcastId: docSnap.id,
+          messageId: String(data.messageId || docSnap.id),
+          title: String(data.title || ''),
+          body: String(data.body || ''),
+          publishedByUid: String(data.publishedByUid || ''),
+          createdAtIso: millis ? new Date(millis).toISOString() : new Date().toISOString(),
+        });
+      });
+      onMessages(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'broadcasts');
+    },
+  );
+}
+
+/**
+ * Displays a normal system notification for a newly received broadcast message once per messageId.
+ */
+export async function notifyUserOfBroadcast(msg: BroadcastNotification): Promise<boolean> {
+  if (!msg.messageId || !msg.title) return false;
+  if (typeof localStorage !== 'undefined') {
+    if (localStorage.getItem(LAST_BROADCAST_NOTIFIED_KEY) === msg.messageId) {
+      return false;
+    }
+    localStorage.setItem(LAST_BROADCAST_NOTIFIED_KEY, msg.messageId);
+  }
+
+  if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskUpdater?.showGeneralNotification) {
+    try {
+      await window.Capacitor.Plugins.GlassDeskUpdater.showGeneralNotification({
+        messageId: msg.messageId,
+        title: msg.title,
+        body: msg.body,
+      });
+      return true;
+    } catch {
+      // fall through to Web Notification API
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(msg.title, {
+        body: msg.body,
+        tag: `glassdesk-msg-${msg.messageId}`,
       });
       n.onclick = () => {
         window.focus();

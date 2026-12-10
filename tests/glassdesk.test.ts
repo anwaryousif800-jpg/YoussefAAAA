@@ -21,6 +21,7 @@ import {
 } from '../src/lib/apkAuthBridge.ts';
 import {
   buildApkAuthHtml,
+  buildGoogleAuthStringsXml,
   patchAndroidManifestXml,
   patchAppBuildGradle,
   patchFilePathsXml,
@@ -120,6 +121,8 @@ test('Security spec covers all 12 Dirty Dozen cases and firestore.rules has defa
   assert.equal(/allow\s+(read|write|get|list|create|update|delete):\s*if\s+true\s*;/.test(rulesText), false);
   assert.ok(rulesText.includes('match /errorLogs/{logId}'), 'errorLogs rules must exist');
   assert.ok(rulesText.includes('match /appReleases/{releaseId}'), 'appReleases rules must exist');
+  assert.ok(rulesText.includes('match /broadcasts/{broadcastId}'), 'broadcasts rules must exist');
+  assert.ok(rulesText.includes('isValidBroadcastNotification'), 'broadcasts validator must exist');
   assert.ok(rulesText.includes('isReleaseAdmin()'), 'appReleases writes must require release admin');
   assert.ok(
     rulesText.includes('allow list: if isSignedIn();'),
@@ -167,6 +170,7 @@ test('Release version comparator detects newer APK versionCode and semver accura
 test('Update download URL validator enforces trusted GitHub HTTPS hosts and rejects unsafe schemes', () => {
   assert.equal(isValidHttpsUrl('https://github.com/anwaryousif800-jpg/hausefAAAA/releases/latest'), true);
   assert.equal(isValidHttpsUrl('https://objects.githubusercontent.com/github-production-release-asset/app.apk'), true);
+  assert.equal(isValidHttpsUrl('https://release-assets-cdn.githubusercontent.com/app-release.apk'), true);
   assert.equal(isValidHttpsUrl(''), true);
   assert.equal(isValidHttpsUrl('https://evil.example.com/fake-update.apk'), false);
   assert.equal(isValidHttpsUrl('http://insecure.example.com/app.apk'), false);
@@ -218,8 +222,11 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(once.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
   assert.ok(once.includes('android.permission.WAKE_LOCK'));
   assert.ok(once.includes('android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION'));
+  assert.ok(once.includes('android.permission.FOREGROUND_SERVICE_DATA_SYNC'));
   assert.ok(once.includes('android:name=".ScreenCaptureService"'));
   assert.ok(once.includes('android:foregroundServiceType="mediaProjection"'));
+  assert.ok(once.includes('android:name=".GlassDeskNotificationService"'));
+  assert.ok(once.includes('android:foregroundServiceType="dataSync"'));
   assert.ok(once.includes('android:name=".UpdateInstallerActivity"'));
   assert.ok(once.includes('android:name=".UpdateAlarmReceiver"'));
   assert.ok(once.includes('android:name=".BootReceiver"'));
@@ -236,12 +243,14 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   const samplePaths = `<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="c" path="." />\n</paths>\n`;
   const patchedPaths = patchFilePathsXml(samplePaths);
   assert.ok(patchedPaths.includes('name="apk_updates"'));
+  assert.ok(patchedPaths.includes('name="all_external_files"'));
   assert.equal(patchFilePathsXml(patchedPaths), patchedPaths, 'FileProvider patching must be idempotent');
 
   const javaDir = path.resolve(process.cwd(), 'native/android/java/com/glassdesk/remote');
   for (const file of [
     'MainActivity.java',
     'GlassDeskUpdaterPlugin.java',
+    'GlassDeskNotificationService.java',
     'GlassDeskRemotePlugin.java',
     'ScreenCaptureService.java',
     'LocalAuthBridgeServer.java',
@@ -274,6 +283,12 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(renderedHtml.includes(firebaseCfg.authDomain));
   assert.ok(renderedHtml.includes("fetch('/callback'"));
   assert.ok(renderedHtml.includes('glassdesk://auth#'));
+
+  const authStringsXml = buildGoogleAuthStringsXml(firebaseCfg);
+  assert.ok(authStringsXml.includes('glassdesk_google_web_client_id'));
+  assert.ok(authStringsXml.includes('glassdesk_firebase_api_key'));
+  assert.ok(authStringsXml.includes('glassdesk_firebase_project_id'));
+  assert.ok(authStringsXml.includes('glassdesk_firebase_database_id'));
 
   const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
   assert.ok(electronMain.includes('sandbox: true'));

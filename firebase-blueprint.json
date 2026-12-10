@@ -370,6 +370,53 @@
         "publishedByUid",
         "updatedAt"
       ]
+    },
+    "BroadcastNotification": {
+      "title": "BroadcastNotification",
+      "description": "General broadcast notification message sent by the admin to all GlassDesk users.",
+      "type": "object",
+      "properties": {
+        "broadcastId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "messageId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "publishedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "broadcastId",
+        "messageId",
+        "title",
+        "body",
+        "publishedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -400,6 +447,10 @@
     "/appReleases/{releaseId}": {
       "schema": { "$ref": "#/entities/AppRelease" },
       "description": "Published APK and EXE release version metadata for in-app update alerts."
+    },
+    "/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotification" },
+      "description": "General broadcast notifications sent by the admin to all GlassDesk users."
     }
   }
 }

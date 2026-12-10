@@ -16,5 +16,6 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         GlassDeskUpdaterPlugin.schedulePeriodicBackgroundChecks(getApplicationContext());
         UpdateAlarmReceiver.scheduleNextAlarm(getApplicationContext());
+        GlassDeskNotificationService.startIfPermitted(getApplicationContext());
     }
 }
