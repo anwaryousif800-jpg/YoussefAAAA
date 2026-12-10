@@ -100,12 +100,16 @@ const CAPACITOR_CONFIG_PREVIEW = `{
 const ELECTRON_BUILDER_PREVIEW = `{
   "appId": "com.glassdesk.remote.desktop",
   "productName": "GlassDesk",
+  "asar": true,
+  "compression": "normal",
   "directories": { "output": "release" },
   "extraMetadata": { "main": "electron/main.cjs" },
   "win": {
-    "target": ["nsis", "portable"],
-    "artifactName": "GlassDesk-\${version}-\${arch}.\${ext}"
-  }
+    "requestedExecutionLevel": "asInvoker",
+    "target": [{ "target": "nsis", "arch": ["x64"] }],
+    "artifactName": "GlassDesk-Setup-\${version}-\${arch}.\${ext}"
+  },
+  "nsis": { "oneClick": false, "perMachine": false, "allowElevation": false }
 }`;
 
 export const BuildExportView: React.FC<BuildExportViewProps> = ({
@@ -657,17 +661,17 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
 
               <div className="space-y-2 pt-2">
                 <h3 className="text-sm font-semibold text-white">
-                  ماذا يوفّر ملف GlassDesk.exe على ويندوز؟
+                  تجاوز خطأ «تم رفض الوصول» وحظر Windows Smart App Control
                 </h3>
                 <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
                   <li>
-                    التقاط كامل لشاشة سطح المكتب عبر <span className="font-mono-tabular text-sky-300">Electron desktopCapturer</span> بدون قيود المتصفح.
+                    حمّل ملف <span className="font-mono-tabular text-sky-300">GlassDesk-Setup-*.exe</span> مباشرة من صفحة <strong className="text-white">GitHub Releases</strong> (وليس من ملف ZIP في Actions) لتجنب خطأ «تم رفض الوصول إلى المجلد المضغوط».
                   </li>
                   <li>
-                    تنفيذ حقيقي لحركة الماوس والنقر (يسار ويمين) على نظام Windows مباشرة عند التحكم من هاتفك الأندرويد عبر <span className="font-mono-tabular">electron/main.cjs</span>.
+                    تمت إزالة أوامر PowerShell من التطبيق واعتماد تثبيت <span className="font-mono-tabular">asInvoker</span> بدون صلاحية مسؤول لمنع Windows Defender من حظر الملف.
                   </li>
                   <li>
-                    حفظ فوري للملفات المستلمة من هاتفك مباشرة داخل مجلد <span className="font-mono-tabular">Downloads</span> على الكمبيوتر.
+                    إذا كان <strong className="text-white">التحكم الذكي بالتطبيقات (Smart App Control)</strong> مفعّلاً على ويندوز 11، فهو يمنع أي ملف EXE غير موقّع بشهادة تجارية: يمكنك إما تثبيت GlassDesk كتطبيق سطح مكتب مباشرة من Edge/Chrome (أيقونة التثبيت في شريط العنوان بدون أي حظر)، أو إضافة شهادة توقيع ويندوز في GitHub Secrets (<span className="font-mono-tabular text-emerald-300">WIN_CSC_LINK</span> و <span className="font-mono-tabular text-emerald-300">WIN_CSC_KEY_PASSWORD</span>).
                   </li>
                 </ol>
               </div>

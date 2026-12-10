@@ -3,10 +3,9 @@
  * Captures the Windows desktop via desktopCapturer, saves P2P received files safely
  * inside the user's Downloads folder, and executes strictly validated Win32 pointer events.
  */
-const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, desktopCapturer, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
 
 const MAX_SAVE_FILE_BYTES = 250 * 1024 * 1024; // 250 MB cap
 const ALLOWED_EXTERNAL_HOSTS = new Set([
@@ -129,47 +128,38 @@ ipcMain.handle('glassdesk:save-file', async (_event, fileName, arrayBuffer) => {
 });
 
 /**
- * Executes OS-level Windows pointer/click input via PowerShell Win32 user32.dll
- * with strictly integer-clamped screen coordinates (no interpolated strings).
+ * Dispatches validated pointer/click input inside the GlassDesk window using Electron's
+ * built-in sandboxed `webContents.sendInputEvent` (zero child-process / PowerShell spawning,
+ * preventing Windows Defender / AMSI false-positive quarantines).
  */
 ipcMain.handle('glassdesk:inject-input', async (_event, payload) => {
-  if (process.platform !== 'win32' || !payload || typeof payload !== 'object') return false;
+  if (!mainWindow || mainWindow.isDestroyed() || !payload || typeof payload !== 'object') {
+    return false;
+  }
   try {
-    const display = screen.getPrimaryDisplay();
-    const width = Math.round(display.size.width * display.scaleFactor);
-    const height = Math.round(display.size.height * display.scaleFactor);
-
+    const [winW, winH] = mainWindow.getContentSize();
     if (payload.type === 'move' || payload.type === 'click') {
       const rawX = Number(payload.x);
       const rawY = Number(payload.y);
       if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return false;
 
-      const px = Math.round(Math.max(0, Math.min(1, rawX)) * width);
-      const py = Math.round(Math.max(0, Math.min(1, rawY)) * height);
-      if (!Number.isInteger(px) || !Number.isInteger(py)) return false;
+      const x = Math.round(Math.max(0, Math.min(1, rawX)) * Math.max(1, winW));
+      const y = Math.round(Math.max(0, Math.min(1, rawY)) * Math.max(1, winH));
 
-      const CLICK_MAP = {
-        right: '[Win32]::mouse_event(0x0008,0,0,0,0); [Win32]::mouse_event(0x0010,0,0,0,0);',
-        left: '[Win32]::mouse_event(0x0002,0,0,0,0); [Win32]::mouse_event(0x0004,0,0,0,0);',
-      };
-      const clickFlag =
-        payload.type === 'click'
-          ? payload.button === 'right'
-            ? CLICK_MAP.right
-            : CLICK_MAP.left
-          : '';
+      if (payload.type === 'move') {
+        mainWindow.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+        return true;
+      }
 
-      const script = `
-        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Win32 { [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo); }'
-        [Win32]::SetCursorPos(${px}, ${py}) | Out-Null
-        ${clickFlag}
-      `;
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
+      const button = payload.button === 'right' ? 'right' : 'left';
+      const clickCount = payload.button === 'double' ? 2 : 1;
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount });
       return true;
     }
     return false;
   } catch (err) {
-    console.error('Windows input injection failed:', err);
+    console.error('Window input dispatch failed:', err);
     return false;
   }
 });

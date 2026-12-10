@@ -293,6 +293,20 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
   assert.ok(electronMain.includes('sandbox: true'));
   assert.ok(electronMain.includes("mainWindow.webContents.on('will-navigate'"));
+  assert.equal(electronMain.includes('powershell.exe'), false, 'Must not spawn powershell.exe (Windows Defender AV trigger)');
+  assert.equal(electronMain.includes('mouse_event'), false, 'Must not embed Win32 mouse_event P/Invoke string');
+
+  const electronBuilder = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.json'), 'utf8'),
+  );
+  assert.equal(electronBuilder.win.requestedExecutionLevel, 'asInvoker');
+  assert.equal(electronBuilder.nsis.perMachine, false);
+  assert.equal(electronBuilder.nsis.allowElevation, false);
+
+  assert.ok(
+    fs.existsSync(path.resolve(process.cwd(), 'public/manifest.webmanifest')),
+    'PWA manifest must exist for zero-block Windows 11 desktop installation',
+  );
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {

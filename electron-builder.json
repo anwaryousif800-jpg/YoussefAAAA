@@ -1,6 +1,8 @@
 {
   "appId": "com.glassdesk.remote.desktop",
   "productName": "GlassDesk",
+  "asar": true,
+  "compression": "normal",
   "directories": {
     "output": "release"
   },
@@ -14,20 +16,19 @@
     "main": "electron/main.cjs"
   },
   "win": {
+    "requestedExecutionLevel": "asInvoker",
     "target": [
       {
         "target": "nsis",
         "arch": ["x64"]
-      },
-      {
-        "target": "portable",
-        "arch": ["x64"]
       }
     ],
-    "artifactName": "GlassDesk-${version}-${arch}.${ext}"
+    "artifactName": "GlassDesk-Setup-${version}-${arch}.${ext}"
   },
   "nsis": {
     "oneClick": false,
+    "perMachine": false,
+    "allowElevation": false,
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true

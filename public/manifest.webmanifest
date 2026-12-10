@@ -1,0 +1,19 @@
+{
+  "name": "GlassDesk — التحكم عن بُعد ونقل الملفات",
+  "short_name": "GlassDesk",
+  "description": "تطبيق التحكم عن بُعد ومشاركة الشاشة ونقل الملفات بين أندرويد وويندوز.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
