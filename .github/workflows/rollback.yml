@@ -85,6 +85,7 @@ jobs:
           fi
 
       - name: Restore code snapshot from target ref (and optionally commit rollback to main)
+        id: restore
         env:
           TARGET_SHA: ${{ steps.meta.outputs.target_sha }}
           TARGET_REF: ${{ inputs.target_ref }}
@@ -97,10 +98,17 @@ jobs:
             git checkout main
             git rm -rf . >/dev/null 2>&1 || true
             git checkout "$TARGET_SHA" -- .
+            if [ ! -f native/android/android-debug.p12 ] && [ -f /tmp/glassdesk-ci-debug.p12 ]; then
+              mkdir -p native/android
+              cp /tmp/glassdesk-ci-debug.p12 native/android/android-debug.p12
+              git add native/android/android-debug.p12
+            fi
             git commit --allow-empty -m "rollback: restore stable snapshot ${TARGET_REF} (${TARGET_SHA:0:7}) - ${REASON}"
             git push origin main
+            echo "publish_target=main" >> "$GITHUB_OUTPUT"
           else
             git checkout --detach "$TARGET_SHA"
+            echo "publish_target=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup Node.js 22 & Java 21
@@ -192,6 +200,7 @@ jobs:
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           TARGET_REF: ${{ inputs.target_ref }}
           TARGET_SHA: ${{ steps.meta.outputs.target_sha }}
+          PUBLISH_TARGET: ${{ steps.restore.outputs.publish_target }}
           REASON: ${{ inputs.reason }}
           REPO_SLUG: ${{ github.repository }}
         run: |
@@ -223,8 +232,13 @@ jobs:
           EOF
           )
 
-          gh release create "$TAG" "$APK_FILE" release-apk/latest-release.json \
-            --repo "${REPO_SLUG}" \
-            --title "GlassDesk ${TAG} (Rollback ← ${TARGET_REF})" \
-            --notes "$NOTES" \
-            --latest
+          if gh release view "$TAG" --repo "${REPO_SLUG}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" release-apk/latest-release.json --repo "${REPO_SLUG}" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" release-apk/latest-release.json \
+              --repo "${REPO_SLUG}" \
+              --target "$PUBLISH_TARGET" \
+              --title "GlassDesk ${TAG} (Rollback ← ${TARGET_REF})" \
+              --notes "$NOTES" \
+              --latest
+          fi
