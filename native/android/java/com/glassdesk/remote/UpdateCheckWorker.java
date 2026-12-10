@@ -29,10 +29,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Periodic Android WorkManager background worker.
- * Runs automatically even when GlassDesk is closed or after device reboot,
- * checks GitHub Releases for newer APK versions, and posts a clickable
- * system notification that downloads & launches the in-place APK installer.
+ * Background Android WorkManager worker for GlassDesk updates.
+ *
+ * 1) Checks GitHub Releases CDN manifest (`releases/latest/download/latest-release.json`) FIRST
+ *    so mobile carrier NAT networks NEVER hit GitHub's 60/hour unauthenticated API rate limit.
+ * 2) Falls back to `api.github.com/repos/<repo>/releases/latest` if needed.
+ * 3) Posts a high-priority heads-up notification using a dedicated monochrome vector icon and
+ *    a direct Activity PendingIntent (`UpdateInstallerActivity`) so Android 12-15 NEVER blocks
+ *    launching the in-place APK installer even when GlassDesk is completely closed.
  */
 public class UpdateCheckWorker extends Worker {
 
@@ -40,11 +44,23 @@ public class UpdateCheckWorker extends Worker {
     public static final String KEY_GITHUB_REPO = "github_repo";
     public static final String KEY_LAST_NOTIFIED_VERSION = "last_notified_version";
     public static final String DEFAULT_GITHUB_REPO = "anwaryousif800-jpg/hausefAAAA";
-    public static final String CHANNEL_ID = "glassdesk_updates_channel";
+    public static final String CHANNEL_ID = "glassdesk_updates_channel_v2";
     public static final int NOTIFICATION_ID = 9042;
 
     private static final Pattern BUILD_NUMBER_PATTERN =
             Pattern.compile("Build\\s+(\\d+)", Pattern.CASE_INSENSITIVE);
+
+    private static class ReleaseCandidate {
+        final String versionName;
+        final long versionCode;
+        final String apkUrl;
+
+        ReleaseCandidate(String versionName, long versionCode, String apkUrl) {
+            this.versionName = versionName;
+            this.versionCode = versionCode;
+            this.apkUrl = apkUrl;
+        }
+    }
 
     public UpdateCheckWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -54,41 +70,95 @@ public class UpdateCheckWorker extends Worker {
     @Override
     public Result doWork() {
         Context context = getApplicationContext();
+        // Always ensure AlarmManager wakeup stays armed even if the OS cleared alarms
+        UpdateAlarmReceiver.scheduleNextAlarm(context);
+
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String repo = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO);
         if (repo == null || !repo.matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
             repo = DEFAULT_GITHUB_REPO;
         }
 
-        HttpURLConnection conn = null;
         try {
-            URL url = new URL("https://api.github.com/repos/" + repo + "/releases/latest");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(12000);
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater");
+            // 1. Primary (Zero API rate limit): CDN-hosted latest-release.json
+            ReleaseCandidate candidate = fetchFromCdnManifest(repo);
 
-            int code = conn.getResponseCode();
-            if (code != 200) {
+            // 2. Fallback: GitHub REST Releases API
+            if (candidate == null) {
+                candidate = fetchFromGithubApi(repo);
+            }
+
+            if (candidate == null || candidate.apkUrl == null || candidate.apkUrl.isEmpty()) {
                 return Result.success();
             }
 
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
-                }
+            long installedCode = getInstalledVersionCode(context);
+            String installedName = getInstalledVersionName(context);
+
+            boolean isNewer = candidate.versionCode > installedCode
+                    || compareSemver(candidate.versionName, installedName) > 0;
+
+            if (!isNewer) {
+                return Result.success();
             }
 
-            JSONObject json = new JSONObject(sb.toString());
+            String notifyKey = candidate.versionName + ":" + candidate.versionCode;
+            boolean forceNotify = getInputData().getBoolean("force", false);
+            String lastNotified = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
+            if (!forceNotify && notifyKey.equals(lastNotified)) {
+                return Result.success();
+            }
+
+            prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, notifyKey).apply();
+
+            showClickableUpdateNotification(
+                    context,
+                    "تحديث جديد لـ GlassDesk (v" + candidate.versionName + ")",
+                    "اضغط للتحميل والتثبيت المباشر فوق التطبيق بدون حذف بياناتك.",
+                    candidate.apkUrl,
+                    candidate.versionName
+            );
+
+            return Result.success();
+        } catch (Exception e) {
+            return Result.retry();
+        }
+    }
+
+    private ReleaseCandidate fetchFromCdnManifest(String repo) {
+        String manifestUrl = "https://github.com/" + repo + "/releases/latest/download/latest-release.json";
+        String raw = httpGetFollowingRedirects(manifestUrl, false);
+        if (raw == null || raw.isEmpty()) return null;
+
+        try {
+            JSONObject json = new JSONObject(raw);
+            String versionName = json.optString("versionName", "").trim().replaceFirst("^[vV]", "");
+            long versionCode = json.optLong("versionCode", 0L);
+            String apkUrl = json.optString("apkDownloadUrl", "").trim();
+            if (apkUrl.isEmpty()) {
+                apkUrl = json.optString("apkUrl", "").trim();
+            }
+            if (versionName.isEmpty() || !apkUrl.startsWith("https://")) {
+                return null;
+            }
+            if (versionCode <= 0L) {
+                versionCode = parseRemoteVersionCode(versionName, "");
+            }
+            return new ReleaseCandidate(versionName, versionCode, apkUrl);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private ReleaseCandidate fetchFromGithubApi(String repo) {
+        String apiUrl = "https://api.github.com/repos/" + repo + "/releases/latest";
+        String raw = httpGetFollowingRedirects(apiUrl, true);
+        if (raw == null || raw.isEmpty()) return null;
+
+        try {
+            JSONObject json = new JSONObject(raw);
             String rawTag = json.optString("tag_name", "").trim();
-            if (rawTag.isEmpty()) {
-                return Result.success();
-            }
+            if (rawTag.isEmpty()) return null;
 
             String remoteVersionName = rawTag.replaceFirst("^[vV]", "");
             String body = json.optString("body", "");
@@ -104,53 +174,75 @@ public class UpdateCheckWorker extends Worker {
                     String dl = asset.optString("browser_download_url", "");
                     if (name.endsWith(".apk") && dl.startsWith("https://")) {
                         apkUrl = dl;
-                        // Prefer signed release APK over debug APK if multiple exist
                         if (!name.contains("debug")) {
                             break;
                         }
                     }
                 }
             }
+            if (apkUrl.isEmpty()) return null;
+            return new ReleaseCandidate(remoteVersionName, remoteVersionCode, apkUrl);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
-            if (apkUrl.isEmpty()) {
-                return Result.success();
-            }
+    private static String httpGetFollowingRedirects(String initialUrl, boolean githubApiHeader) {
+        String currentUrl = initialUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(12000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Cache-Control", "no-cache");
+                conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater/2.0");
+                if (githubApiHeader) {
+                    conn.setRequestProperty("Accept", "application/vnd.github+json");
+                } else {
+                    conn.setRequestProperty("Accept", "application/json");
+                }
 
-            long installedCode = getInstalledVersionCode(context);
-            String installedName = getInstalledVersionName(context);
+                int code = conn.getResponseCode();
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                        || code == HttpURLConnection.HTTP_MOVED_PERM
+                        || code == HttpURLConnection.HTTP_SEE_OTHER
+                        || code == 307
+                        || code == 308) {
+                    String next = conn.getHeaderField("Location");
+                    if (next == null || !next.startsWith("https://")) {
+                        return null;
+                    }
+                    currentUrl = next;
+                    continue;
+                }
 
-            boolean isNewer = remoteVersionCode > installedCode
-                    || compareSemver(remoteVersionName, installedName) > 0;
+                if (code != HttpURLConnection.HTTP_OK) {
+                    return null;
+                }
 
-            if (!isNewer) {
-                return Result.success();
-            }
-
-            String notifyKey = remoteVersionName + ":" + remoteVersionCode;
-            boolean forceNotify = getInputData().getBoolean("force", false);
-            String lastNotified = prefs.getString(KEY_LAST_NOTIFIED_VERSION, "");
-            if (!forceNotify && notifyKey.equals(lastNotified)) {
-                return Result.success();
-            }
-
-            prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, notifyKey).apply();
-
-            showClickableUpdateNotification(
-                    context,
-                    "تحديث جديد لـ GlassDesk (v" + remoteVersionName + ")",
-                    "اضغط للتحميل والتثبيت المباشر فوق التطبيق بدون حذف بياناتك.",
-                    apkUrl,
-                    remoteVersionName
-            );
-
-            return Result.success();
-        } catch (Exception e) {
-            return Result.retry();
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                }
+                return sb.toString();
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
         }
+        return null;
     }
 
     public static void showClickableUpdateNotification(
@@ -183,29 +275,52 @@ public class UpdateCheckWorker extends Worker {
                     "تحديثات تطبيق GlassDesk",
                     NotificationManager.IMPORTANCE_HIGH
             );
-            channel.setDescription("إشعارات توفر إصدارات جديدة من تطبيق GlassDesk");
+            channel.setDescription("إشعارات توفر إصدارات جديدة من تطبيق GlassDesk حتى والتطبيق مغلق");
+            channel.enableVibration(true);
+            channel.setShowBadge(true);
             nm.createNotificationChannel(channel);
         }
 
-        Intent tapIntent = new Intent(context, UpdateActionReceiver.class);
-        tapIntent.setAction(UpdateActionReceiver.ACTION_DOWNLOAD_UPDATE);
-        tapIntent.putExtra(UpdateActionReceiver.EXTRA_APK_URL, apkUrl);
-        tapIntent.putExtra(UpdateActionReceiver.EXTRA_VERSION_NAME, versionName != null ? versionName : "latest");
+        // Launch UpdateInstallerActivity DIRECTLY (Activity PendingIntent — Android 12-15 compliant!)
+        Intent installerIntent = new Intent(context, UpdateInstallerActivity.class);
+        installerIntent.putExtra(UpdateInstallerActivity.EXTRA_APK_URL, apkUrl);
+        installerIntent.putExtra(
+                UpdateInstallerActivity.EXTRA_VERSION_NAME,
+                versionName != null ? versionName : "latest"
+        );
+        installerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             flags |= PendingIntent.FLAG_IMMUTABLE;
         }
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(context, NOTIFICATION_ID, tapIntent, flags);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID,
+                installerIntent,
+                flags
+        );
+
+        int iconResId = context.getResources().getIdentifier(
+                "ic_stat_glassdesk_update",
+                "drawable",
+                context.getPackageName()
+        );
+        if (iconResId == 0) {
+            iconResId = android.R.drawable.stat_sys_download_done;
+        }
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(context.getApplicationInfo().icon)
+                .setSmallIcon(iconResId)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
-                .setContentIntent(pendingIntent);
+                .setContentIntent(pendingIntent)
+                .addAction(iconResId, "تحميل وتثبيت الآن", pendingIntent);
 
         nm.notify(NOTIFICATION_ID, builder.build());
     }

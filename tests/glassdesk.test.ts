@@ -135,6 +135,8 @@ test('Emergency Rollback workflow and GitHub Releases publisher are properly con
   assert.ok(rollbackYml.includes('workflow_dispatch:'));
   assert.ok(rollbackYml.includes('target_ref:'));
   assert.ok(rollbackYml.includes('gh release create'));
+  assert.ok(rollbackYml.includes('latest-release.json'));
+  assert.ok(rollbackYml.includes('android-debug.p12'));
 
   const ciCdYml = fs.readFileSync(
     path.resolve(process.cwd(), '.github/workflows/ci-cd.yml'),
@@ -143,6 +145,12 @@ test('Emergency Rollback workflow and GitHub Releases publisher are properly con
   assert.ok(ciCdYml.includes('publish-github-release:'));
   assert.ok(ciCdYml.includes('--target "$COMMIT_SHA"'));
   assert.ok(ciCdYml.includes('CSC_IDENTITY_AUTO_DISCOVERY: "false"'));
+  assert.ok(ciCdYml.includes('latest-release.json'));
+  assert.ok(ciCdYml.includes('android-debug.p12'));
+  assert.ok(
+    fs.existsSync(path.resolve(process.cwd(), 'native/android/android-debug.p12')),
+    'Persistent CI signing keystore must exist so updates never fail with App Not Installed',
+  );
 });
 
 test('Release version comparator detects newer APK versionCode and semver accurately', () => {
@@ -204,6 +212,10 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
   assert.ok(once.includes('android.permission.POST_NOTIFICATIONS'));
   assert.ok(once.includes('android.permission.REQUEST_INSTALL_PACKAGES'));
   assert.ok(once.includes('android.permission.RECEIVE_BOOT_COMPLETED'));
+  assert.ok(once.includes('android.permission.WAKE_LOCK'));
+  assert.ok(once.includes('android:name=".UpdateInstallerActivity"'));
+  assert.ok(once.includes('android:name=".UpdateAlarmReceiver"'));
+  assert.ok(once.includes('android:name=".BootReceiver"'));
   assert.ok(once.includes('android:name=".UpdateActionReceiver"'));
   assert.ok(once.includes('android:name=".DownloadCompleteReceiver"'));
   assert.equal(patchAndroidManifestXml(once), once, 'Manifest patching must be strictly idempotent');
@@ -224,11 +236,21 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
     'GlassDeskUpdaterPlugin.java',
     'LocalAuthBridgeServer.java',
     'UpdateCheckWorker.java',
+    'UpdateAlarmReceiver.java',
+    'BootReceiver.java',
+    'UpdateInstallerActivity.java',
     'UpdateActionReceiver.java',
     'DownloadCompleteReceiver.java',
   ]) {
     assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater file: ${file}`);
   }
+
+  assert.ok(
+    fs.existsSync(
+      path.resolve(process.cwd(), 'native/android/res/drawable/ic_stat_glassdesk_update.xml'),
+    ),
+    'Missing monochrome notification drawable',
+  );
 
   const templateHtml = fs.readFileSync(
     path.resolve(process.cwd(), 'native/android/apk-auth.template.html'),

@@ -95,11 +95,18 @@ function mapGithubRelease(json: GithubReleasePayload): AppReleaseInfo | null {
   if (!rawTag) return null;
 
   const versionName = rawTag.replace(/^v/i, '');
+  const buildMatch = /Build\s+(\d+)/i.exec(json.body || '');
   const patchPart = parseInt(versionName.split('.')[2] || '0', 10) || 0;
-  const derivedCode = patchPart >= 100 ? patchPart : 100 + patchPart;
+  const derivedCode = buildMatch
+    ? parseInt(buildMatch[1], 10)
+    : patchPart >= 100
+      ? patchPart
+      : 100 + patchPart;
 
   const assets = Array.isArray(json.assets) ? json.assets : [];
-  const apkAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+  const apkAsset =
+    assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && !a.name?.toLowerCase().includes('debug')) ||
+    assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
   const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
 
   return {

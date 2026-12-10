@@ -13,20 +13,53 @@ env:
 
 jobs:
   compute-version:
-    name: Compute Auto-Increment Version
+    name: Compute Strictly Increasing Version
     runs-on: ubuntu-latest
     outputs:
       version_name: ${{ steps.ver.outputs.version_name }}
       version_code: ${{ steps.ver.outputs.version_code }}
     steps:
-      - name: Calculate strictly increasing versionCode & versionName
+      - name: Calculate strictly increasing versionCode & versionName across all releases
         id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VC=$((100 + ${{ github.run_number }}))
-          VN="1.0.${{ github.run_number }}"
+          RUN_VC=$((100 + ${{ github.run_number }}))
+          PREV_VC=0
+
+          # 1. Check previous latest-release.json (survives rollbacks & re-runs)
+          MANIFEST_JSON=$(curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/latest-release.json" 2>/dev/null || true)
+          if [ -n "$MANIFEST_JSON" ]; then
+            MANIFEST_VC=$(echo "$MANIFEST_JSON" | node -e "try{const d=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(Number(d.versionCode)||0)}catch{console.log(0)}")
+            if [ "$MANIFEST_VC" -gt "$PREV_VC" ]; then
+              PREV_VC=$MANIFEST_VC
+            fi
+          fi
+
+          # 2. Check highest tag build number from GitHub Releases
+          LATEST_TAG_NUM=$(gh release list --repo "${{ github.repository }}" --limit 10 --json tagName --jq '.[].tagName' 2>/dev/null | grep -oE '[0-9]+$' | sort -n | tail -n 1 || true)
+          if [ -n "$LATEST_TAG_NUM" ]; then
+            if [ "$LATEST_TAG_NUM" -ge 100 ]; then
+              TAG_VC=$LATEST_TAG_NUM
+            else
+              TAG_VC=$((100 + LATEST_TAG_NUM))
+            fi
+            if [ "$TAG_VC" -gt "$PREV_VC" ]; then
+              PREV_VC=$TAG_VC
+            fi
+          fi
+
+          NEXT_VC=$((PREV_VC + 1))
+          VC=$(( RUN_VC > NEXT_VC ? RUN_VC : NEXT_VC ))
+          PATCH=$((VC - 100))
+          if [ "$PATCH" -lt 1 ]; then
+            PATCH=$VC
+          fi
+          VN="1.0.${PATCH}"
+
           echo "version_code=$VC" >> "$GITHUB_OUTPUT"
           echo "version_name=$VN" >> "$GITHUB_OUTPUT"
-          echo "Building GlassDesk v$VN (versionCode=$VC)"
+          echo "Building GlassDesk v$VN (versionCode=$VC, prev=$PREV_VC)"
 
   build-web:
     name: Build Web Bundle
@@ -58,7 +91,7 @@ jobs:
           retention-days: 14
 
   build-android-apk:
-    name: Build Capacitor Android APK (In-Place Updatable)
+    name: Build Consistently Signed In-Place Updatable Android APK
     needs: [compute-version, build-web]
     runs-on: ubuntu-latest
     steps:
@@ -84,7 +117,7 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
 
-      - name: Sync Capacitor, configure Google OAuth deep link & stamp version
+      - name: Sync Capacitor, configure native updater/auth & stamp version
         env:
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
@@ -95,12 +128,12 @@ jobs:
           fi
           npx cap sync android
           node scripts/configure-android-manifest.mjs
-          # Stamp incremented versionCode & versionName so Android upgrades in-place without uninstalling
+          # Stamp strictly higher versionCode & versionName so Android always upgrades in-place without uninstalling
           sed -i "s/versionCode [0-9]\+/versionCode ${VERSION_CODE}/g" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
           chmod +x android/gradlew
 
-      - name: Build Signed Release APK (when keystore secrets exist) or Debug APK
+      - name: Build Consistently Signed Release APK (Zero 'App Not Installed' Conflicts)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -110,25 +143,33 @@ jobs:
         run: |
           mkdir -p release-apk
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
-            echo "Persistent keystore detected — building consistently signed Release APK (in-place updates enabled!)"
+            echo "Using private ANDROID_KEYSTORE_BASE64 release signing certificate."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/glassdesk-release.keystore
-            cd android
-            ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file="$(pwd)/app/glassdesk-release.keystore" \
-              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
-            if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-              cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}.apk"
-            else
-              echo "ERROR: Signed app-release.apk was not generated!" >&2
-              exit 1
-            fi
+            SIGN_FILE="$(pwd)/android/app/glassdesk-release.keystore"
+            SIGN_STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            SIGN_ALIAS="$ANDROID_KEY_ALIAS"
+            SIGN_KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
           else
-            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set. Building debug APK (add keystore secrets for seamless in-place updates without 'App not installed')."
-            cd android
-            ./gradlew assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk "../release-apk/GlassDesk-v${VERSION_NAME}-debug.apk"
+            echo "Using persistent repository signing certificate (native/android/android-debug.p12) so every update installs cleanly in-place!"
+            cp native/android/android-debug.p12 android/app/glassdesk-release.p12
+            SIGN_FILE="$(pwd)/android/app/glassdesk-release.p12"
+            SIGN_STORE_PASS="android"
+            SIGN_ALIAS="androiddebugkey"
+            SIGN_KEY_PASS="android"
+          fi
+
+          cd android
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file="$SIGN_FILE" \
+            -Pandroid.injected.signing.store.password="$SIGN_STORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$SIGN_ALIAS" \
+            -Pandroid.injected.signing.key.password="$SIGN_KEY_PASS"
+
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "../release-apk/GlassDesk-v${VERSION_NAME}.apk"
+          else
+            echo "ERROR: Signed app-release.apk was not generated!" >&2
+            exit 1
           fi
 
       - name: Upload Android APK artifact
@@ -177,7 +218,7 @@ jobs:
           retention-days: 30
 
   publish-github-release:
-    name: Publish GitHub Release (Archive for Updates & Rollback)
+    name: Publish GitHub Release & CDN Update Manifest
     needs: [compute-version, build-android-apk, build-windows-exe]
     if: >-
       always() &&
@@ -190,48 +231,71 @@ jobs:
         with:
           path: release-assets
 
-      - name: Create GitHub Release with APK & EXE attached
+      - name: Generate latest-release.json & Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
           COMMIT_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           TAG="v${VERSION_NAME}"
           ASSETS=()
+          APK_NAME=""
+          EXE_NAME=""
           while IFS= read -r -d '' file; do
             ASSETS+=("$file")
+            base=$(basename "$file")
+            case "$base" in
+              *.apk) APK_NAME="$base" ;;
+              *.exe) EXE_NAME="$base" ;;
+            esac
           done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" \) -print0)
+
+          APK_URL=""
+          if [ -n "$APK_NAME" ]; then
+            APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${APK_NAME}"
+          fi
+          EXE_URL=""
+          if [ -n "$EXE_NAME" ]; then
+            EXE_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${EXE_NAME}"
+          fi
+
+          # CDN-served update manifest (ZERO GitHub API rate limits on mobile networks!)
+          cat > release-assets/latest-release.json <<JSON
+          {
+            "tagName": "${TAG}",
+            "versionName": "${VERSION_NAME}",
+            "versionCode": ${VERSION_CODE},
+            "apkFileName": "${APK_NAME}",
+            "apkDownloadUrl": "${APK_URL}",
+            "exeDownloadUrl": "${EXE_URL}",
+            "releaseNotes": "تحديث GlassDesk ${TAG} (Build ${VERSION_CODE}) — تثبيت مباشر فوق النسخة الحالية بدون حذف بياناتك.",
+            "commitSha": "${COMMIT_SHA}",
+            "publishedAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          }
+          JSON
+          ASSETS+=("release-assets/latest-release.json")
 
           echo "Publishing release ${TAG} (${#ASSETS[@]} asset(s)) for commit ${COMMIT_SHA}"
 
           NOTES=$(cat <<EOF
           ## GlassDesk ${TAG} (Build ${VERSION_CODE})
 
-          - **تحديث مباشر بدون حذف البيانات**: يتم زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`) لتثبيت النسخة فوق السابقة.
-          - **جاهز للرجوع السريع (Rollback)**: تم حفظ هذا الإصدار كوسم دائم \`${TAG}\` للرجوع إليه في أي وقت عبر Workflow **GlassDesk Emergency Rollback**.
+          - **تحديث مباشر بدون حذف البيانات**: يتم توقيع جميع نسخ الـ APK بنفس الشهادة الثابتة مع زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`) لتثبيت التحديث فوق النسخة الحالية بدون أي خطأ.
+          - **إشعار تلقائي حتى والتطبيق مغلق**: يحتوي هذا الإصدار على ملف \`latest-release.json\` للتحديث السريع بدون حدود API.
+          - **جاهز للرجوع السريع (Rollback)**: تم حفظ هذا الإصدار كوسم دائم \`${TAG}\` للرجوع إليه في أي وقت.
           - **Commit**: \`${COMMIT_SHA}\`
           EOF
           )
 
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            if [ "${#ASSETS[@]}" -gt 0 ]; then
-              gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
-            fi
+          if gh release view "$TAG" --repo "${REPO_SLUG}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "${REPO_SLUG}" --clobber
           else
-            if [ "${#ASSETS[@]}" -gt 0 ]; then
-              gh release create "$TAG" "${ASSETS[@]}" \
-                --repo "${{ github.repository }}" \
-                --target "$COMMIT_SHA" \
-                --title "GlassDesk ${TAG}" \
-                --notes "$NOTES" \
-                --latest
-            else
-              gh release create "$TAG" \
-                --repo "${{ github.repository }}" \
-                --target "$COMMIT_SHA" \
-                --title "GlassDesk ${TAG}" \
-                --notes "$NOTES" \
-                --latest
-            fi
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --repo "${REPO_SLUG}" \
+              --target "$COMMIT_SHA" \
+              --title "GlassDesk ${TAG}" \
+              --notes "$NOTES" \
+              --latest
           fi

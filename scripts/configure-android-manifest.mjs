@@ -10,13 +10,39 @@ const DEEP_LINK_FILTER = `            <intent-filter>
             </intent-filter>`;
 
 const REQUIRED_PERMISSIONS = [
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.WAKE_LOCK',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
 ];
 
-const UPDATER_RECEIVERS = `        <receiver
+const UPDATER_COMPONENTS = `        <activity
+            android:name=".UpdateInstallerActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <receiver
+            android:name=".UpdateAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.glassdesk.remote.ACTION_CHECK_UPDATES_ALARM" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+        <receiver
             android:name=".UpdateActionReceiver"
             android:exported="false">
             <intent-filter>
@@ -37,8 +63,8 @@ const APK_FILE_PATH_ENTRY = '    <external-files-path name="apk_updates" path="D
 /**
  * Idempotently configures AndroidManifest.xml with:
  * 1) `glassdesk://auth` deep-link intent-filter on MainActivity for native Google OAuth return.
- * 2) Required runtime permissions (POST_NOTIFICATIONS, REQUEST_INSTALL_PACKAGES, BOOT_COMPLETED, BATTERY_OPTIMIZATIONS).
- * 3) UpdateActionReceiver & DownloadCompleteReceiver for clickable notifications & auto APK install.
+ * 2) Required runtime permissions (POST_NOTIFICATIONS, REQUEST_INSTALL_PACKAGES, BOOT_COMPLETED, BATTERY_OPTIMIZATIONS, WAKE_LOCK).
+ * 3) UpdateInstallerActivity, UpdateAlarmReceiver, BootReceiver, UpdateActionReceiver & DownloadCompleteReceiver.
  */
 export function patchAndroidManifestXml(xml) {
   let updated = xml;
@@ -63,14 +89,14 @@ export function patchAndroidManifestXml(xml) {
       updated.slice(activityCloseIdx);
   }
 
-  if (!updated.includes('android:name=".UpdateActionReceiver"')) {
+  if (!updated.includes('android:name=".UpdateInstallerActivity"')) {
     const appCloseIdx = updated.lastIndexOf('</application>');
     if (appCloseIdx === -1) {
       throw new Error('Could not find closing </application> tag in AndroidManifest.xml');
     }
     updated =
       updated.slice(0, appCloseIdx) +
-      `${UPDATER_RECEIVERS}\n    ` +
+      `${UPDATER_COMPONENTS}\n    ` +
       updated.slice(appCloseIdx);
   }
 
@@ -148,6 +174,18 @@ function copyNativeJavaSources(rootDir) {
   }
 }
 
+function copyNativeDrawables(rootDir) {
+  const srcDir = path.resolve(rootDir, 'native/android/res/drawable');
+  const destDir = path.resolve(rootDir, 'android/app/src/main/res/drawable');
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const file of fs.readdirSync(srcDir)) {
+    if (file.endsWith('.xml') || file.endsWith('.png')) {
+      fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
+    }
+  }
+}
+
 const isMain =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -179,7 +217,8 @@ if (isMain) {
   fs.writeFileSync(filePathsPath, patchFilePathsXml(existingPathsXml), 'utf8');
 
   copyNativeJavaSources(rootDir);
+  copyNativeDrawables(rootDir);
   generateApkAuthAsset(rootDir);
 
-  console.log('Configured AndroidManifest, WorkManager Gradle dep, FileProvider paths, apk-auth.html, and native Java updater classes.');
+  console.log('Configured AndroidManifest, WorkManager Gradle dep, FileProvider paths, drawables, apk-auth.html, and native Java updater classes.');
 }

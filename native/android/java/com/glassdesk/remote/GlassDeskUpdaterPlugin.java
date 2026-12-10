@@ -56,9 +56,10 @@ public class GlassDeskUpdaterPlugin extends Plugin {
 
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
         );
+        UpdateAlarmReceiver.scheduleNextAlarm(context);
     }
 
     @PluginMethod
@@ -163,11 +164,8 @@ public class GlassDeskUpdaterPlugin extends Plugin {
     @PluginMethod
     public void checkNowInBackground(PluginCall call) {
         boolean force = Boolean.TRUE.equals(call.getBoolean("force", true));
-        Data input = new Data.Builder().putBoolean("force", force).build();
-        OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(UpdateCheckWorker.class)
-                .setInputData(input)
-                .build();
-        WorkManager.getInstance(getContext()).enqueue(req);
+        UpdateAlarmReceiver.scheduleNextAlarm(getContext());
+        UpdateAlarmReceiver.enqueueImmediateCheck(getContext(), force);
         JSObject ret = new JSObject();
         ret.put("enqueued", true);
         call.resolve(ret);
@@ -181,10 +179,15 @@ public class GlassDeskUpdaterPlugin extends Plugin {
             call.reject("HTTPS APK URL is required.");
             return;
         }
-        long id = UpdateActionReceiver.enqueueApkDownload(getContext(), url, versionName);
+        Intent installerIntent = new Intent(getContext(), UpdateInstallerActivity.class);
+        installerIntent.putExtra(UpdateInstallerActivity.EXTRA_APK_URL, url);
+        installerIntent.putExtra(UpdateInstallerActivity.EXTRA_VERSION_NAME, versionName);
+        installerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        getContext().startActivity(installerIntent);
+
         JSObject ret = new JSObject();
-        ret.put("downloadId", id);
-        ret.put("started", id > 0);
+        ret.put("downloadId", 1);
+        ret.put("started", true);
         call.resolve(ret);
     }
 
