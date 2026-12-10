@@ -48,6 +48,17 @@ declare global {
             downloadUrl: string;
             versionName: string;
           }) => Promise<{ ok: boolean }>;
+          startLocalGoogleAuth?: (payload: {
+            state: string;
+          }) => Promise<{ started: boolean; port: number }>;
+          addListener?: (
+            eventName: 'googleAuthCallback',
+            listenerFunc: (event: {
+              idToken?: string;
+              accessToken?: string;
+              state?: string;
+            }) => void,
+          ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
         };
         GlassDeskRemote?: {
           startScreenCapture: () => Promise<{ granted: boolean }>;

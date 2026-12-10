@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GlassDesk — تسجيل الدخول بحساب Google</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: radial-gradient(circle at top right, #0f2544 0%, #090d16 55%, #060911 100%);
+        color: #f1f5f9;
+        font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background: rgba(15, 23, 42, 0.72);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 28px;
+        padding: 32px 24px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+        text-align: center;
+      }
+      .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; color: #fff; margin-bottom: 6px; }
+      .sub { font-size: 13px; color: #94a3b8; line-height: 1.7; margin-bottom: 24px; }
+      .btn {
+        width: 100%;
+        min-height: 54px;
+        border: none;
+        border-radius: 16px;
+        font-size: 15px;
+        font-weight: 700;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        text-decoration: none;
+        transition: opacity 0.15s ease;
+      }
+      .btn:disabled { opacity: 0.6; cursor: wait; }
+      .btn-google { background: #ffffff; color: #0f172a; }
+      .btn-return { background: #34d399; color: #052e16; margin-top: 12px; }
+      .btn-copy {
+        background: rgba(255, 255, 255, 0.1);
+        color: #e2e8f0;
+        min-height: 44px;
+        font-size: 13px;
+        margin-top: 12px;
+      }
+      .status {
+        margin-top: 16px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        font-size: 12.5px;
+        line-height: 1.6;
+        display: none;
+      }
+      .status.ok { display: block; background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.35); color: #d1fae5; }
+      .status.err { display: block; background: rgba(244, 63, 94, 0.16); border: 1px solid rgba(251, 113, 133, 0.35); color: #ffe4e6; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">GlassDesk</div>
+      <p id="subtitle" class="sub">
+        اضغط بالأسفل لاختيار حساب Google الخاص بك، وسيتم إعادتك فوراً إلى تطبيق GlassDesk المسجّل على هاتفك.
+      </p>
+
+      <button id="googleBtn" type="button" class="btn btn-google">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+          <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/>
+          <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"/>
+          <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+        </svg>
+        <span>المتابعة بحساب Google</span>
+      </button>
+
+      <div id="statusBox" class="status" role="status"></div>
+
+      <div id="doneBox" class="hidden">
+        <a id="returnLink" href="#" class="btn btn-return">العودة إلى تطبيق GlassDesk الآن</a>
+        <button id="copyCodeBtn" type="button" class="btn btn-copy">نسخ رمز الربط السريع (احتياطي)</button>
+      </div>
+    </main>
+
+    <script type="module">
+      import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
+      import {
+        browserLocalPersistence,
+        browserPopupRedirectResolver,
+        getRedirectResult,
+        GoogleAuthProvider,
+        indexedDBLocalPersistence,
+        initializeAuth,
+        signInWithPopup,
+        signInWithRedirect,
+      } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
+
+      const FIREBASE_CONFIG = __GLASSDESK_FIREBASE_CONFIG__;
+
+      const app = initializeApp(FIREBASE_CONFIG);
+      const auth = initializeAuth(app, {
+        persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+
+      const params = new URLSearchParams(window.location.search);
+      const state = params.get('state') || '';
+
+      const googleBtn = document.getElementById('googleBtn');
+      const statusBox = document.getElementById('statusBox');
+      const doneBox = document.getElementById('doneBox');
+      const returnLink = document.getElementById('returnLink');
+      const copyCodeBtn = document.getElementById('copyCodeBtn');
+      const subtitle = document.getElementById('subtitle');
+
+      let manualCode = '';
+
+      function showStatus(msg, kind) {
+        statusBox.textContent = msg;
+        statusBox.className = 'status ' + kind;
+      }
+
+      function encodeManualCode(idToken, accessToken, st) {
+        const json = JSON.stringify({ i: idToken, a: accessToken, s: st });
+        const bytes = new TextEncoder().encode(json);
+        let bin = '';
+        bytes.forEach((b) => { bin += String.fromCharCode(b); });
+        return 'GD-' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      async function deliverToApp(idToken, accessToken, email) {
+        const hash = new URLSearchParams();
+        if (idToken) hash.set('id_token', idToken);
+        if (accessToken) hash.set('access_token', accessToken);
+        if (state) hash.set('state', state);
+        const deepLink = 'glassdesk://auth#' + hash.toString();
+
+        manualCode = encodeManualCode(idToken || '', accessToken || '', state);
+        returnLink.href = deepLink;
+        googleBtn.classList.add('hidden');
+        doneBox.classList.remove('hidden');
+        subtitle.textContent = 'تم توثيق حسابك (' + (email || 'Google') + ') بنجاح!';
+        showStatus('جاري إعادتك تلقائياً إلى تطبيق GlassDesk...', 'ok');
+
+        // Channel 1: Direct loopback POST straight into the APK's in-memory LocalAuthBridgeServer
+        try {
+          await fetch('/callback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: idToken || '', accessToken: accessToken || '', state }),
+          });
+        } catch {
+          // Channel 2 deep link still handles handoff cleanly
+        }
+
+        // Channel 2: Custom URL Scheme Deep Link brings GlassDesk APK straight to foreground
+        window.location.href = deepLink;
+      }
+
+      // Check redirect fallback completion
+      getRedirectResult(auth)
+        .then((result) => {
+          if (!result) return;
+          const cred = GoogleAuthProvider.credentialFromResult(result);
+          if (cred?.idToken || cred?.accessToken) {
+            void deliverToApp(cred.idToken || '', cred.accessToken || '', result.user?.email || '');
+          }
+        })
+        .catch(() => {});
+
+      googleBtn.addEventListener('click', async () => {
+        googleBtn.disabled = true;
+        showStatus('جاري فتح نافذة اختيار حساب Google...', 'ok');
+        try {
+          const result = await signInWithPopup(auth, provider, browserPopupRedirectResolver);
+          const cred = GoogleAuthProvider.credentialFromResult(result);
+          if (!cred?.idToken && !cred?.accessToken) {
+            throw new Error('لم يتم استلام رمز Google.');
+          }
+          await deliverToApp(cred.idToken || '', cred.accessToken || '', result.user?.email || '');
+        } catch (err) {
+          const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+          if (code === 'auth/popup-blocked') {
+            showStatus('النوافذ المنبثقة محظورة — جاري التحويل المباشر لحساب Google...', 'ok');
+            await signInWithRedirect(auth, provider, browserPopupRedirectResolver);
+            return;
+          }
+          if (code === 'auth/popup-closed-by-user') {
+            showStatus('تم إغلاق نافذة Google قبل إكمال الدخول. اضغط مرة أخرى للمحاولة.', 'err');
+          } else {
+            showStatus('تعذر إكمال تسجيل الدخول من المتصفح. حاول مرة أخرى أو جرب متصفح Chrome.', 'err');
+          }
+          googleBtn.disabled = false;
+        }
+      });
+
+      copyCodeBtn.addEventListener('click', async () => {
+        if (!manualCode) return;
+        try {
+          await navigator.clipboard.writeText(manualCode);
+          copyCodeBtn.textContent = 'تم نسخ رمز الربط — الصقه في GlassDesk';
+        } catch {
+          copyCodeBtn.textContent = manualCode;
+        }
+      });
+    </script>
+  </body>
+</html>

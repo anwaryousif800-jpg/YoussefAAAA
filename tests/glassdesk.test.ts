@@ -20,6 +20,7 @@ import {
   parseApkDeepLink,
 } from '../src/lib/apkAuthBridge.ts';
 import {
+  buildApkAuthHtml,
   patchAndroidManifestXml,
   patchAppBuildGradle,
   patchFilePathsXml,
@@ -221,12 +222,26 @@ test('Android project configurator patches Manifest, Gradle WorkManager, FilePro
   for (const file of [
     'MainActivity.java',
     'GlassDeskUpdaterPlugin.java',
+    'LocalAuthBridgeServer.java',
     'UpdateCheckWorker.java',
     'UpdateActionReceiver.java',
     'DownloadCompleteReceiver.java',
   ]) {
     assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater file: ${file}`);
   }
+
+  const templateHtml = fs.readFileSync(
+    path.resolve(process.cwd(), 'native/android/apk-auth.template.html'),
+    'utf8',
+  );
+  const firebaseCfg = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8'),
+  );
+  const renderedHtml = buildApkAuthHtml(templateHtml, firebaseCfg);
+  assert.equal(renderedHtml.includes('__GLASSDESK_FIREBASE_CONFIG__'), false);
+  assert.ok(renderedHtml.includes(firebaseCfg.authDomain));
+  assert.ok(renderedHtml.includes("fetch('/callback'"));
+  assert.ok(renderedHtml.includes('glassdesk://auth#'));
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {

@@ -164,18 +164,27 @@ const GlassDeskShell: React.FC = () => {
     }
   }, []);
 
+  const setLocalDeviceStatusRef = useRef(setLocalDeviceStatus);
+  const logCompletedTransferRef = useRef(logCompletedTransfer);
   useEffect(() => {
+    setLocalDeviceStatusRef.current = setLocalDeviceStatus;
+    logCompletedTransferRef.current = logCompletedTransfer;
+  }, [setLocalDeviceStatus, logCompletedTransfer]);
+
+  useEffect(() => {
+    let mounted = true;
     const engine = new GlassDeskSessionEngine({
       onStatusChange: (nextStatus) => {
+        if (!mounted) return;
         setSessionStatus(nextStatus);
         if (nextStatus === 'connected') {
-          void setLocalDeviceStatus('busy');
+          void setLocalDeviceStatusRef.current('busy');
         } else if (nextStatus === 'idle' || nextStatus === 'ended') {
           setSessionRole(null);
           setActiveSessionCode(null);
           setLocalStream(null);
           setRemoteStream(null);
-          void setLocalDeviceStatus('online');
+          void setLocalDeviceStatusRef.current('online');
         }
       },
       onRemoteStream: (stream) => {
@@ -211,7 +220,7 @@ const GlassDeskShell: React.FC = () => {
         });
       },
       onTransferCompleted: (meta) => {
-        void logCompletedTransfer(meta);
+        void logCompletedTransferRef.current(meta);
       },
       onPeerInfoChange: (name, platform) => {
         setPeerDeviceName(name);
@@ -230,13 +239,20 @@ const GlassDeskShell: React.FC = () => {
 
     engineRef.current = engine;
     return () => {
+      mounted = false;
       void engine.stopSession(false);
     };
-  }, [logCompletedTransfer, setLocalDeviceStatus]);
+  }, []);
 
   useEffect(() => {
     engineRef.current?.setPermissions(allowControl, allowFiles);
   }, [allowControl, allowFiles]);
+
+  useEffect(() => {
+    if (!user) {
+      void engineRef.current?.stopSession(false);
+    }
+  }, [user]);
 
   const handleStartHosting = useCallback(async () => {
     if (!user || !engineRef.current) return;

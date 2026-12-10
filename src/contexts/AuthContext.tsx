@@ -228,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Mark offline best-effort on unload
     const handleBeforeUnload = () => {
+      if (!auth.currentUser) return;
       const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
       void updateDoc(doc(db, 'devices', devId), {
         status: 'offline',
@@ -260,6 +261,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       (err) => {
         setDevicesLoading(false);
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.LIST, 'devices');
       },
     );
@@ -280,6 +282,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveSessions(list);
       },
       (err) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.LIST, 'sessions');
       },
     );
@@ -323,11 +326,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             (fbErr) => {
               setTransfersLoading(false);
+              if (!auth.currentUser) return;
               handleFirestoreError(fbErr, OperationType.LIST, 'transfers');
             },
           );
         } else {
           setTransfersLoading(false);
+          if (!auth.currentUser) return;
           handleFirestoreError(err, OperationType.LIST, 'transfers');
         }
       },
@@ -362,6 +367,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setErrorLogs(list);
       },
       (err) => {
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.LIST, 'errorLogs');
       },
     );
@@ -411,21 +417,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Listen for Capacitor Android deep-link return (`glassdesk://auth#id_token=...`)
+  // Listen for Capacitor Android native Google Auth return via BOTH:
+  // 1) Localhost loopback POST (`GlassDeskUpdater.googleAuthCallback`)
+  // 2) Custom URL scheme deep link (`glassdesk://auth#id_token=...`)
   useEffect(() => {
     if (!isCapacitorNativeApp()) return;
     const appPlugin = window.Capacitor?.Plugins?.App;
-    if (!appPlugin) return;
+    const updaterPlugin = window.Capacitor?.Plugins?.GlassDeskUpdater;
+    if (!appPlugin && !updaterPlugin?.addListener) return;
 
     let active = true;
-    const handleIncomingUrl = async (rawUrl?: string) => {
-      if (!active || !rawUrl) return;
-      const parsed = parseApkDeepLink(rawUrl);
-      if (!parsed) return;
+    const handledStates = new Set<string>();
 
-      if (!verifyAndConsumeApkAuthState(parsed.state)) {
-        setAuthError('انتهت صلاحية جلسة الربط الأمنية. اضغط على تسجيل الدخول بحساب Google مرة أخرى.');
+    const handleTokenPayload = async (
+      idToken?: string,
+      accessToken?: string,
+      state?: string,
+    ) => {
+      if (!active) return;
+      const cleanId = (idToken || '').trim();
+      const cleanAccess = (accessToken || '').trim();
+      const cleanState = (state || '').trim();
+      if (!cleanId && !cleanAccess) return;
+
+      // Ignore duplicate arrival when both Channel 1 (loopback) and Channel 2 (deep link) fire
+      if (auth.currentUser || (cleanState && handledStates.has(cleanState))) {
         return;
+      }
+
+      if (!verifyAndConsumeApkAuthState(cleanState)) {
+        if (!auth.currentUser) {
+          setAuthError(
+            'انتهت صلاحية جلسة الربط الأمنية. اضغط على تسجيل الدخول بحساب Google مرة أخرى.',
+          );
+        }
+        return;
+      }
+
+      if (cleanState) {
+        handledStates.add(cleanState);
       }
 
       try {
@@ -433,26 +463,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // Ignore if browser tab already closed
       }
-      await signInWithGoogleCredentials(parsed.idToken, parsed.accessToken);
+      await signInWithGoogleCredentials(cleanId, cleanAccess);
     };
 
-    // Handle cold-start deep links
-    if (appPlugin.getLaunchUrl) {
+    const handleIncomingUrl = async (rawUrl?: string) => {
+      if (!active || !rawUrl) return;
+      const parsed = parseApkDeepLink(rawUrl);
+      if (!parsed) return;
+      await handleTokenPayload(parsed.idToken, parsed.accessToken, parsed.state);
+    };
+
+    // Channel 1: Instant in-memory loopback delivery from LocalAuthBridgeServer
+    const updaterHandlePromise = updaterPlugin?.addListener
+      ? Promise.resolve(
+          updaterPlugin.addListener('googleAuthCallback', (event) => {
+            void handleTokenPayload(event.idToken, event.accessToken, event.state);
+          }),
+        )
+      : null;
+
+    // Channel 2: Deep link cold-start & warm-start (`glassdesk://auth#...`)
+    if (appPlugin?.getLaunchUrl) {
       void appPlugin.getLaunchUrl().then((launch) => {
         if (launch?.url) void handleIncomingUrl(launch.url);
       });
     }
 
-    // Handle warm-start deep links while app is running in background
-    const listenerHandlePromise = Promise.resolve(
-      appPlugin.addListener('appUrlOpen', (event) => {
-        void handleIncomingUrl(event.url);
-      }),
-    );
+    const appHandlePromise = appPlugin?.addListener
+      ? Promise.resolve(
+          appPlugin.addListener('appUrlOpen', (event) => {
+            void handleIncomingUrl(event.url);
+          }),
+        )
+      : null;
 
     return () => {
       active = false;
-      void listenerHandlePromise.then((h) => h?.remove?.());
+      void updaterHandlePromise?.then((h) => h?.remove?.());
+      void appHandlePromise?.then((h) => h?.remove?.());
     };
   }, [signInWithGoogleCredentials]);
 
@@ -479,23 +527,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setAuthError(null);
 
-    // Inside Capacitor Android APK: use Chrome Custom Tabs -> Authorized HTTPS Bridge -> glassdesk://auth
+    // Inside Capacitor Android APK: use built-in localhost loopback server (`http://localhost:<port>/auth`)
+    // opened in the phone's full browser — works 24/7 with zero 404s and zero missing-initial-state errors!
     if (isCapacitorNativeApp()) {
       setAuthLoading(true);
       try {
         const state = createApkAuthState();
-        const bridgeUrl = buildApkAuthBridgeUrl(state);
-        if (window.Capacitor?.Plugins?.Browser?.open) {
-          await window.Capacitor.Plugins.Browser.open({ url: bridgeUrl });
+        if (window.Capacitor?.Plugins?.GlassDeskUpdater?.startLocalGoogleAuth) {
+          await window.Capacitor.Plugins.GlassDeskUpdater.startLocalGoogleAuth({ state });
         } else {
-          window.open(bridgeUrl, '_system');
+          const bridgeUrl = buildApkAuthBridgeUrl(state);
+          if (window.Capacitor?.Plugins?.Browser?.open) {
+            await window.Capacitor.Plugins.Browser.open({ url: bridgeUrl });
+          } else {
+            window.open(bridgeUrl, '_system');
+          }
         }
       } catch (err: unknown) {
         const sanitized = recordObservabilityEvent({
           source: 'auth',
           severity: 'warn',
           error: err,
-          context: 'capacitorBrowserAuthOpen',
+          context: 'capacitorLocalGoogleAuthStart',
         });
         setAuthError(`${sanitized.userMessage} (${sanitized.refCode})`);
       } finally {
@@ -542,7 +595,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signOutUser = useCallback(async () => {
-    if (user) {
+    if (auth.currentUser && user) {
       const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
       await updateDoc(doc(db, 'devices', devId), {
         status: 'offline',
@@ -555,6 +608,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const renameDevice = useCallback(
     async (deviceId: string, newName: string) => {
+      if (!auth.currentUser) return;
       const cleanName = sanitizeString(newName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX);
       if (!cleanName) return;
       const limitCheck = rateLimiter.check('device_rename');
@@ -570,6 +624,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.setItem('glassdesk_device_name_v1', cleanName);
         }
       } catch (err) {
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.UPDATE, `devices/${safeId}`);
       }
     },
@@ -577,17 +632,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const removeDevice = useCallback(async (deviceId: string) => {
+    if (!auth.currentUser) return;
     const safeId = sanitizeId(deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
     try {
       await deleteDoc(doc(db, 'devices', safeId));
     } catch (err) {
+      if (!auth.currentUser) return;
       handleFirestoreError(err, OperationType.DELETE, `devices/${safeId}`);
     }
   }, []);
 
   const setLocalDeviceStatus = useCallback(
     async (status: 'online' | 'busy' | 'offline') => {
-      if (!user) return;
+      const liveUser = auth.currentUser;
+      if (!liveUser || !user || liveUser.uid !== user.uid) return;
       const safeId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
       try {
         await updateDoc(doc(db, 'devices', safeId), {
@@ -596,7 +654,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `devices/${safeId}`);
+        // Presence update is best-effort; never throw unhandled rejections on sign-out or transient races
+        if (!auth.currentUser) return;
+        recordObservabilityEvent({
+          source: 'firestore',
+          severity: 'warn',
+          error: err,
+          context: `setLocalDeviceStatus:${safeId}`,
+        });
       }
     },
     [user, localIdentity.deviceId, screenResolution],

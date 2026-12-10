@@ -39,6 +39,7 @@ public class GlassDeskUpdaterPlugin extends Plugin {
 
     public static final String PERIODIC_WORK_NAME = "glassdesk_periodic_update_check";
     private static final int REQ_POST_NOTIFICATIONS = 4109;
+    private LocalAuthBridgeServer activeAuthServer;
 
     public static void schedulePeriodicBackgroundChecks(Context context) {
         Constraints constraints = new Constraints.Builder()
@@ -204,5 +205,76 @@ public class GlassDeskUpdaterPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    /**
+     * Starts an ephemeral loopback-only server (`http://localhost:<port>/auth`) inside the APK
+     * and opens it in the phone's full system browser (preserving `window.opener` for Firebase
+     * `signInWithPopup` without any external server 404 or WebView disallowed_useragent error).
+     */
+    @PluginMethod
+    public void startLocalGoogleAuth(PluginCall call) {
+        String state = call.getString("state", "");
+        if (activeAuthServer != null) {
+            activeAuthServer.stop();
+            activeAuthServer = null;
+        }
+
+        try {
+            activeAuthServer = new LocalAuthBridgeServer(
+                    getContext(),
+                    state,
+                    (idToken, accessToken, returnedState) -> {
+                        JSObject payload = new JSObject();
+                        payload.put("idToken", idToken);
+                        payload.put("accessToken", accessToken);
+                        payload.put("state", returnedState);
+                        notifyListeners("googleAuthCallback", payload, true);
+
+                        // Bring GlassDesk MainActivity straight back to foreground
+                        try {
+                            Intent bringToFront = new Intent(getContext(), MainActivity.class);
+                            bringToFront.addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            );
+                            getContext().startActivity(bringToFront);
+                        } catch (Exception ignored) {
+                            // Deep link fallback handles foreground switch as well
+                        }
+
+                        if (activeAuthServer != null) {
+                            LocalAuthBridgeServer toStop = activeAuthServer;
+                            activeAuthServer = null;
+                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                    .postDelayed(toStop::stop, 1500);
+                        }
+                    }
+            );
+
+            int port = activeAuthServer.start();
+            String authUrl = "http://localhost:" + port + "/auth?state=" + Uri.encode(state != null ? state : "");
+
+            Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
+            browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(browserIntent);
+
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            ret.put("port", port);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to start local Google Auth bridge: " + e.getMessage());
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeAuthServer != null) {
+            activeAuthServer.stop();
+            activeAuthServer = null;
+        }
+        super.handleOnDestroy();
     }
 }

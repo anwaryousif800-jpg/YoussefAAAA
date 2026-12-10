@@ -105,6 +105,37 @@ export function patchFilePathsXml(xml) {
   return xml.replace(/<\/paths>/, `${APK_FILE_PATH_ENTRY}\n</paths>`);
 }
 
+/**
+ * Generates the self-contained apk-auth.html page by embedding the public Firebase client config.
+ */
+export function buildApkAuthHtml(templateHtml, firebaseConfigObj) {
+  const safeClientConfig = {
+    apiKey: firebaseConfigObj.apiKey || '',
+    authDomain: firebaseConfigObj.authDomain || '',
+    projectId: firebaseConfigObj.projectId || '',
+    appId: firebaseConfigObj.appId || '',
+    messagingSenderId: firebaseConfigObj.messagingSenderId || '',
+  };
+  return templateHtml.replace(
+    '__GLASSDESK_FIREBASE_CONFIG__',
+    JSON.stringify(safeClientConfig),
+  );
+}
+
+function generateApkAuthAsset(rootDir) {
+  const templatePath = path.resolve(rootDir, 'native/android/apk-auth.template.html');
+  const configPath = path.resolve(rootDir, 'firebase-applet-config.json');
+  if (!fs.existsSync(templatePath) || !fs.existsSync(configPath)) return;
+
+  const template = fs.readFileSync(templatePath, 'utf8');
+  const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const rendered = buildApkAuthHtml(template, firebaseConfig);
+
+  const outPath = path.resolve(rootDir, 'android/app/src/main/assets/apk-auth.html');
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, rendered, 'utf8');
+}
+
 function copyNativeJavaSources(rootDir) {
   const srcDir = path.resolve(rootDir, 'native/android/java/com/glassdesk/remote');
   const destDir = path.resolve(rootDir, 'android/app/src/main/java/com/glassdesk/remote');
@@ -148,6 +179,7 @@ if (isMain) {
   fs.writeFileSync(filePathsPath, patchFilePathsXml(existingPathsXml), 'utf8');
 
   copyNativeJavaSources(rootDir);
+  generateApkAuthAsset(rootDir);
 
-  console.log('Configured AndroidManifest, WorkManager Gradle dep, FileProvider paths, and native Java updater classes.');
+  console.log('Configured AndroidManifest, WorkManager Gradle dep, FileProvider paths, apk-auth.html, and native Java updater classes.');
 }
