@@ -291,13 +291,28 @@ jobs:
           npx electron-builder --win appx --config electron-builder-store.resolved.json --publish never
           Remove-Item -Force -ErrorAction SilentlyContinue "store-pkg-temp.pfx", "electron-builder-store.resolved.json"
 
-      - name: Upload Windows EXE & Microsoft Store AppX artifacts
+      - name: Add Zero-Block Windows 11 Instant Desktop App Launcher
+        shell: pwsh
+        run: |
+          $urlContent = "[InternetShortcut]`r`nURL=https://ais-pre-ko7xcbusx2wkjhxrqdgjmf-18020495883.europe-west1.run.app/?install=windows`r`n"
+          Set-Content -Path "release/GlassDesk-Windows-Instant-App.url" -Value $urlContent -NoNewline -Encoding ASCII
+
+      - name: Upload Windows Artifacts (Zero-Block Launcher + EXE)
         uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Windows-EXE
           path: |
+            release/GlassDesk-Windows-Instant-App.url
             release/GlassDesk-Setup-*.exe
-            release-store/GlassDesk-Store-*.appx
+          retention-days: 30
+
+      - name: Upload Microsoft Store AppX (For storedeveloper.microsoft.com Upload Only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassDesk-Microsoft-Store-Upload-Only
+          path: release-store/GlassDesk-Store-*.appx
+          if-no-files-found: ignore
           retention-days: 30
 
   publish-github-release:
