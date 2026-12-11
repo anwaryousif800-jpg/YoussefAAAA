@@ -32,6 +32,7 @@ import {
   type BroadcastNotification,
 } from '../lib/updateManager';
 import type { PlatformType } from '../types/remote';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface BuildExportViewProps {
   platform: PlatformType;
@@ -659,19 +660,25 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
                 {ELECTRON_COMMANDS}
               </pre>
 
-              <div className="space-y-2 pt-2">
+              <div className="space-y-3 pt-2">
                 <h3 className="text-sm font-semibold text-white">
-                  تجاوز خطأ «تم رفض الوصول» وحظر Windows Smart App Control
+                  حل حظر «التحكم الذكي في التطبيقات» (Windows 11 Smart App Control) نهائياً
                 </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  عند تفعيل <strong className="text-white">التحكم الذكي في التطبيقات (Smart App Control)</strong> في ويندوز 11، يمنع النظام تشغيل <strong className="text-white">أي ملف EXE غير موقّع بشهادة ناشر معتمدة</strong> تلقائياً بدون زر «تشغيل على أي حال». لديك ٣ حلول حقيقية وجاهزة:
+                </p>
+                <div className="pt-1">
+                  <PWAInstallButton />
+                </div>
                 <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
                   <li>
-                    حمّل ملف <span className="font-mono-tabular text-sky-300">GlassDesk-Setup-*.exe</span> مباشرة من صفحة <strong className="text-white">GitHub Releases</strong> (وليس من ملف ZIP في Actions) لتجنب خطأ «تم رفض الوصول إلى المجلد المضغوط».
+                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه (من Edge أو Chrome) — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام ويدعم مشاركة الشاشة ونقل الملفات دون أن يعترضه Smart App Control نهائياً.
                   </li>
                   <li>
-                    تمت إزالة أوامر PowerShell من التطبيق واعتماد تثبيت <span className="font-mono-tabular">asInvoker</span> بدون صلاحية مسؤول لمنع Windows Defender من حظر الملف.
+                    <strong className="text-sky-300">توقيع ملف EXE مجاناً (بما أن مستودعك عام Open Source):</strong> تم إضافة رخصة MIT ودعم تلقائي في GitHub Actions لكل من <strong className="text-white">SignPath Foundation</strong> (توقيع مجاني للمستودعات العامة عبر أسرار <span className="font-mono-tabular">SIGNPATH_API_TOKEN</span> و <span className="font-mono-tabular">SIGNPATH_ORGANIZATION_ID</span>) أو <strong className="text-white">Azure Trusted Signing</strong> (<span className="font-mono-tabular">AZURE_TENANT_ID / CLIENT_ID / CLIENT_SECRET</span>) أو شهادة PFX (<span className="font-mono-tabular">WIN_CSC_LINK</span>). بمجرد إضافة أي منها، يخرج كل ملف EXE موقّعاً رقمياً ويمر من Smart App Control فوراً.
                   </li>
                   <li>
-                    إذا كان <strong className="text-white">التحكم الذكي بالتطبيقات (Smart App Control)</strong> مفعّلاً على ويندوز 11، فهو يمنع أي ملف EXE غير موقّع بشهادة تجارية: يمكنك إما تثبيت GlassDesk كتطبيق سطح مكتب مباشرة من Edge/Chrome (أيقونة التثبيت في شريط العنوان بدون أي حظر)، أو إضافة شهادة توقيع ويندوز في GitHub Secrets (<span className="font-mono-tabular text-emerald-300">WIN_CSC_LINK</span> و <span className="font-mono-tabular text-emerald-300">WIN_CSC_KEY_PASSWORD</span>).
+                    <strong className="text-white">عدم تشغيل EXE من داخل ملف ZIP:</strong> حمّل ملف <span className="font-mono-tabular text-sky-300">GlassDesk-Setup-*.exe</span> مباشرة من صفحة <strong className="text-white">GitHub Releases</strong> (وليس من ملف ZIP في Actions) لتفادي خطأ «تم رفض الوصول».
                   </li>
                 </ol>
               </div>

@@ -16,6 +16,7 @@ import { FileTransferView } from './components/FileTransferView';
 import { BuildExportView } from './components/BuildExportView';
 import { LaunchReadinessView } from './components/LaunchReadinessView';
 import { UpdateBanner } from './components/UpdateBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ApkAuthBridgeScreen } from './components/ApkAuthBridgeScreen';
 import {
   ANDROID_PERMISSIONS_ONBOARDING_KEY,
@@ -488,8 +489,9 @@ const GlassDeskShell: React.FC = () => {
                 })}
               </nav>
 
-              {/* Zone 3: Single Primary Account Action */}
+              {/* Zone 3: Single Primary Account Action (+ compact Desktop Install when installable) */}
               <div className="flex items-center gap-3 shrink-0">
+                <PWAInstallButton compact />
                 <button
                   type="button"
                   onClick={() => void signOutUser()}

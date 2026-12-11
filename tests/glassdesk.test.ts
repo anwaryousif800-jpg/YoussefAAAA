@@ -306,13 +306,39 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
     fs.readFileSync(path.resolve(process.cwd(), 'electron-builder.json'), 'utf8'),
   );
   assert.equal(electronBuilder.win.requestedExecutionLevel, 'asInvoker');
+  assert.equal(electronBuilder.win.icon, 'electron/icon.ico');
   assert.equal(electronBuilder.nsis.perMachine, false);
   assert.equal(electronBuilder.nsis.allowElevation, false);
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'electron/icon.ico')));
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'LICENSE')));
 
-  assert.ok(
-    fs.existsSync(path.resolve(process.cwd(), 'public/manifest.webmanifest')),
-    'PWA manifest must exist for zero-block Windows 11 desktop installation',
+  const ciCdYml = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/ci-cd.yml'),
+    'utf8',
   );
+  assert.ok(ciCdYml.includes('AZURE_CODE_SIGNING_ACCOUNT_NAME'));
+  assert.ok(ciCdYml.includes('SIGNPATH_API_TOKEN'));
+
+  const manifest = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.webmanifest'), 'utf8'),
+  );
+  assert.equal(manifest.id, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(
+    manifest.icons.some((i: { sizes: string; purpose: string }) => i.sizes === '192x192' && i.purpose === 'any'),
+  );
+  assert.ok(
+    manifest.icons.some((i: { sizes: string; purpose: string }) => i.sizes === '512x512' && i.purpose === 'maskable'),
+  );
+  for (const asset of [
+    'public/sw.js',
+    'public/pwa-192x192.png',
+    'public/pwa-512x512.png',
+    'public/pwa-maskable-512x512.png',
+    'public/apple-touch-icon.png',
+  ]) {
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), asset)), `Missing PWA asset: ${asset}`);
+  }
 });
 
 test('.gitignore blocks .env files, keystores, and exported database backups', () => {

@@ -205,21 +205,64 @@ jobs:
           npm version ${{ needs.compute-version.outputs.version_name }} --no-git-tag-version --allow-same-version
           npm run build
 
-      - name: Package Windows EXE with electron-builder (Supports Authenticode Signing)
+      - name: Package & Sign Windows EXE (Supports Azure Trusted Signing, SignPath Free OSS & PFX)
         shell: pwsh
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_ENDPOINT: ${{ secrets.AZURE_ENDPOINT }}
+          AZURE_CODE_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT_NAME }}
+          AZURE_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+          AZURE_PUBLISHER_NAME: ${{ secrets.AZURE_PUBLISHER_NAME }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
         run: |
           npm install -D electron electron-builder --legacy-peer-deps --no-audit --no-fund
-          if ($env:WIN_CSC_LINK -and $env:WIN_CSC_KEY_PASSWORD) {
-            Write-Host "Windows Authenticode signing certificate detected — signing EXE for Smart App Control!"
+          $configPath = "electron-builder.json"
+
+          if ($env:AZURE_TENANT_ID -and $env:AZURE_CLIENT_ID -and $env:AZURE_CLIENT_SECRET -and $env:AZURE_ENDPOINT -and $env:AZURE_CODE_SIGNING_ACCOUNT_NAME -and $env:AZURE_CERTIFICATE_PROFILE_NAME) {
+            Write-Host "Azure Trusted Signing detected — signing Windows EXE for Windows 11 Smart App Control!"
+            $env:CSC_IDENTITY_AUTO_DISCOVERY = "true"
+            $cfg = Get-Content -Raw $configPath | ConvertFrom-Json
+            $cfg.win | Add-Member -Force -NotePropertyName "azureSignOptions" -NotePropertyValue @{
+              publisherName = $(if ($env:AZURE_PUBLISHER_NAME) { $env:AZURE_PUBLISHER_NAME } else { "GlassDesk" })
+              endpoint = $env:AZURE_ENDPOINT
+              certificateProfileName = $env:AZURE_CERTIFICATE_PROFILE_NAME
+              codeSigningAccountName = $env:AZURE_CODE_SIGNING_ACCOUNT_NAME
+            }
+            $configPath = "electron-builder.signed.json"
+            $cfg | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 $configPath
+          } elseif ($env:WIN_CSC_LINK -and $env:WIN_CSC_KEY_PASSWORD) {
+            Write-Host "Windows Authenticode PFX certificate detected — signing EXE for Smart App Control!"
             $env:CSC_IDENTITY_AUTO_DISCOVERY = "true"
           } else {
-            Write-Host "Building clean per-user NSIS Setup EXE (add WIN_CSC_LINK & WIN_CSC_KEY_PASSWORD secrets for Smart App Control signing)."
+            Write-Host "Building clean per-user NSIS Setup EXE (unsigned until SignPath / Azure Trusted Signing / PFX secrets are configured)."
           }
-          npx electron-builder --win --config electron-builder.json --publish never
+
+          npx electron-builder --win --config $configPath --publish never
+
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORGANIZATION_ID -and $env:SIGNPATH_PROJECT_SLUG -and $env:SIGNPATH_SIGNING_POLICY_SLUG) {
+            Write-Host "SignPath Foundation OSS signing detected — submitting Windows EXE for trusted Authenticode signing!"
+            $exeFile = Get-ChildItem -Path "release" -Filter "GlassDesk-Setup-*.exe" | Select-Object -First 1
+            if ($exeFile) {
+              Install-Module -Name SignPath -Scope CurrentUser -Force -AllowClobber
+              Submit-SigningRequest `
+                -OrganizationId $env:SIGNPATH_ORGANIZATION_ID `
+                -ApiToken $env:SIGNPATH_API_TOKEN `
+                -ProjectSlug $env:SIGNPATH_PROJECT_SLUG `
+                -SigningPolicySlug $env:SIGNPATH_SIGNING_POLICY_SLUG `
+                -InputArtifactPath $exeFile.FullName `
+                -OutputArtifactPath $exeFile.FullName `
+                -WaitForCompletion
+              Write-Host "SignPath signing completed for $($exeFile.Name)!"
+            }
+          }
 
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4

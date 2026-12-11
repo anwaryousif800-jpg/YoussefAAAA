@@ -39,6 +39,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     backgroundColor: '#090d16',
+    icon: path.join(__dirname, 'icon.ico'),
     title: 'GlassDesk — Remote Desktop',
     autoHideMenuBar: true,
     webPreferences: {
