@@ -36,6 +36,7 @@ const UPDATER_COMPONENTS = `        <service
             android:name=".UpdateInstallerActivity"
             android:exported="false"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <receiver
             android:name=".UpdateAlarmReceiver"
@@ -186,7 +187,10 @@ export function buildApkAuthHtml(templateHtml, firebaseConfigObj) {
  * Generates Android XML string resource containing the public Google OAuth Web Client ID
  * used by native in-app Google Sign-In (`GoogleSignInOptions.requestIdToken`).
  */
-export function buildGoogleAuthStringsXml(firebaseConfigObj) {
+export function buildGoogleAuthStringsXml(
+  firebaseConfigObj,
+  githubRepo = process.env.GITHUB_REPOSITORY || 'anwaryousif800-jpg/YoussefAAAA',
+) {
   const clean = (val) =>
     String(val || '')
       .trim()
@@ -195,7 +199,10 @@ export function buildGoogleAuthStringsXml(firebaseConfigObj) {
   const apiKey = clean(firebaseConfigObj.apiKey);
   const projectId = clean(firebaseConfigObj.projectId);
   const databaseId = clean(firebaseConfigObj.firestoreDatabaseId || '(default)');
-  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n    <string name="glassdesk_firebase_api_key" translatable="false">${apiKey}</string>\n    <string name="glassdesk_firebase_project_id" translatable="false">${projectId}</string>\n    <string name="glassdesk_firebase_database_id" translatable="false">${databaseId}</string>\n</resources>\n`;
+  const safeRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(clean(githubRepo))
+    ? clean(githubRepo)
+    : 'anwaryousif800-jpg/YoussefAAAA';
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n    <string name="glassdesk_firebase_api_key" translatable="false">${apiKey}</string>\n    <string name="glassdesk_firebase_project_id" translatable="false">${projectId}</string>\n    <string name="glassdesk_firebase_database_id" translatable="false">${databaseId}</string>\n    <string name="glassdesk_github_repo" translatable="false">${safeRepo}</string>\n</resources>\n`;
 }
 
 function generateApkAuthAssets(rootDir) {

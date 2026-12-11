@@ -168,7 +168,7 @@ test('Release version comparator detects newer APK versionCode and semver accura
 });
 
 test('Update download URL validator enforces trusted GitHub HTTPS hosts and rejects unsafe schemes', () => {
-  assert.equal(isValidHttpsUrl('https://github.com/anwaryousif800-jpg/hausefAAAA/releases/latest'), true);
+  assert.equal(isValidHttpsUrl('https://github.com/anwaryousif800-jpg/YoussefAAAA/releases/latest'), true);
   assert.equal(isValidHttpsUrl('https://objects.githubusercontent.com/github-production-release-asset/app.apk'), true);
   assert.equal(isValidHttpsUrl('https://release-assets-cdn.githubusercontent.com/app-release.apk'), true);
   assert.equal(isValidHttpsUrl(''), true);
@@ -228,6 +228,7 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(once.includes('android:name=".GlassDeskNotificationService"'));
   assert.ok(once.includes('android:foregroundServiceType="dataSync"'));
   assert.ok(once.includes('android:name=".UpdateInstallerActivity"'));
+  assert.ok(once.includes('android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"'));
   assert.ok(once.includes('android:name=".UpdateAlarmReceiver"'));
   assert.ok(once.includes('android:name=".BootReceiver"'));
   assert.ok(once.includes('android:name=".UpdateActionReceiver"'));
@@ -289,6 +290,11 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(authStringsXml.includes('glassdesk_firebase_api_key'));
   assert.ok(authStringsXml.includes('glassdesk_firebase_project_id'));
   assert.ok(authStringsXml.includes('glassdesk_firebase_database_id'));
+  assert.ok(authStringsXml.includes('glassdesk_github_repo'));
+  assert.ok(authStringsXml.includes('anwaryousif800-jpg/YoussefAAAA'));
+
+  const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.ok(viteCfg.includes("'aistudio'"), 'Production build must strip chat media from dist/');
 
   const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
   assert.ok(electronMain.includes('sandbox: true'));

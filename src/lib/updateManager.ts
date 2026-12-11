@@ -23,6 +23,7 @@ import {
   APP_VERSION_NAME,
   DEFAULT_GITHUB_REPO,
   isNewerRelease,
+  LEGACY_GITHUB_REPO,
 } from './appVersion';
 
 export interface AppReleaseInfo {
@@ -42,19 +43,26 @@ const LAST_NOTIFIED_VERSION_KEY = 'glassdesk_last_notified_version_v1';
 export function getSavedGithubRepo(): string {
   if (typeof localStorage === 'undefined') return DEFAULT_GITHUB_REPO;
   const saved = localStorage.getItem(GITHUB_REPO_STORAGE_KEY);
-  return saved && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(saved.trim())
-    ? saved.trim()
-    : DEFAULT_GITHUB_REPO;
+  const trimmed = saved?.trim() || '';
+  if (!trimmed || trimmed.toLowerCase() === LEGACY_GITHUB_REPO.toLowerCase()) {
+    if (trimmed) {
+      localStorage.setItem(GITHUB_REPO_STORAGE_KEY, DEFAULT_GITHUB_REPO);
+    }
+    return DEFAULT_GITHUB_REPO;
+  }
+  return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(trimmed) ? trimmed : DEFAULT_GITHUB_REPO;
 }
 
 export function saveGithubRepo(repo: string): string {
   const cleaned = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
-  if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleaned)) {
-    localStorage.setItem(GITHUB_REPO_STORAGE_KEY, cleaned);
+  const normalized =
+    cleaned.toLowerCase() === LEGACY_GITHUB_REPO.toLowerCase() ? DEFAULT_GITHUB_REPO : cleaned;
+  if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(normalized)) {
+    localStorage.setItem(GITHUB_REPO_STORAGE_KEY, normalized);
     if (typeof window !== 'undefined' && window.Capacitor?.Plugins?.GlassDeskUpdater?.setGithubRepo) {
-      void window.Capacitor.Plugins.GlassDeskUpdater.setGithubRepo({ repo: cleaned }).catch(() => {});
+      void window.Capacitor.Plugins.GlassDeskUpdater.setGithubRepo({ repo: normalized }).catch(() => {});
     }
-    return cleaned;
+    return normalized;
   }
   return getSavedGithubRepo();
 }

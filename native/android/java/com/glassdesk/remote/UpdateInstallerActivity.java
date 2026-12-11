@@ -110,6 +110,7 @@ public class UpdateInstallerActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
         root.setBackgroundColor(Color.parseColor("#090D16"));
+        root.setKeepScreenOn(true);
         int pad = dp(24);
         root.setPadding(pad, pad, pad, pad);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
@@ -242,6 +243,22 @@ public class UpdateInstallerActivity extends Activity {
                     dir.mkdirs();
                 }
 
+                String downloadTargetUrl = apkUrl;
+                if (!downloadTargetUrl.toLowerCase().contains(".apk")
+                        || downloadTargetUrl.toLowerCase().contains("hausefaaaa")) {
+                    UpdateCheckWorker.ReleaseCandidate resolved =
+                            UpdateCheckWorker.fetchLatestReleaseCandidate(
+                                    UpdateCheckWorker.getEffectiveGithubRepo(UpdateInstallerActivity.this)
+                            );
+                    if (resolved != null && UpdateCheckWorker.isTrustedGithubDownloadUrl(resolved.apkUrl)) {
+                        downloadTargetUrl = resolved.apkUrl;
+                        apkUrl = resolved.apkUrl;
+                        if (resolved.versionName != null && !resolved.versionName.isEmpty()) {
+                            versionName = resolved.versionName;
+                        }
+                    }
+                }
+
                 String safeVer = versionName.replaceAll("[^a-zA-Z0-9._-]", "");
                 if (safeVer.isEmpty()) safeVer = "latest";
                 targetFile = new File(dir, "GlassDesk-v" + safeVer + ".apk");
@@ -250,7 +267,32 @@ public class UpdateInstallerActivity extends Activity {
                     targetFile.delete();
                 }
 
-                downloadApkFollowingRedirects(apkUrl, targetFile);
+                Exception lastErr = null;
+                boolean succeeded = false;
+                for (int attempt = 1; attempt <= 2; attempt++) {
+                    try {
+                        if (targetFile.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            targetFile.delete();
+                        }
+                        downloadApkFollowingRedirects(downloadTargetUrl, targetFile);
+                        succeeded = true;
+                        break;
+                    } catch (Exception attemptErr) {
+                        lastErr = attemptErr;
+                        if (attempt < 2) {
+                            mainHandler.post(() -> statusText.setText("انقطع الاتصال مؤقتاً — جاري إعادة المحاولة..."));
+                            try {
+                                Thread.sleep(1500);
+                            } catch (InterruptedException ignored) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!succeeded) {
+                    throw lastErr != null ? lastErr : new IllegalStateException("Download failed");
+                }
 
                 if (!isValidApkZip(targetFile)) {
                     //noinspection ResultOfMethodCallIgnored
@@ -276,9 +318,12 @@ public class UpdateInstallerActivity extends Activity {
                     //noinspection ResultOfMethodCallIgnored
                     targetFile.delete();
                 }
+                final String detail = e.getMessage() != null && e.getMessage().startsWith("HTTP ")
+                        ? " (" + e.getMessage() + ")"
+                        : "";
                 mainHandler.post(() -> {
                     downloading.set(false);
-                    showError("تعذر تحميل التحديث. تأكد من اتصالك بالإنترنت ثم اضغط إعادة المحاولة.");
+                    showError("تعذر تحميل التحديث" + detail + ". تأكد من اتصالك بالإنترنت ثم اضغط إعادة المحاولة.");
                 });
             }
         });
@@ -293,9 +338,9 @@ public class UpdateInstallerActivity extends Activity {
             URL url = new URL(currentUrl);
             conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater/2.1");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(60000);
+            conn.setRequestProperty("User-Agent", "GlassDesk-Android-Updater/2.2");
 
             int code = conn.getResponseCode();
             if (code == HttpURLConnection.HTTP_MOVED_TEMP
@@ -347,8 +392,8 @@ public class UpdateInstallerActivity extends Activity {
                         if (pct != lastPct) {
                             lastPct = pct;
                             final int p = pct;
-                            final long dlMb = downloaded / (1024L * 1024L);
-                            final long totMb = Math.max(1L, totalBytes / (1024L * 1024L));
+                            final String dlMb = String.format(java.util.Locale.US, "%.1f", downloaded / (1024.0 * 1024.0));
+                            final String totMb = String.format(java.util.Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0));
                             mainHandler.post(() -> {
                                 progressBar.setIndeterminate(false);
                                 progressBar.setProgress(p);

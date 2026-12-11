@@ -301,7 +301,7 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
           </div>
 
           {availableUpdate && preferredDownloadUrl.startsWith('https://') && (
-            hasNativeAndroidUpdater && preferredDownloadUrl.toLowerCase().endsWith('.apk') ? (
+            hasNativeAndroidUpdater ? (
               <button
                 type="button"
                 onClick={() =>

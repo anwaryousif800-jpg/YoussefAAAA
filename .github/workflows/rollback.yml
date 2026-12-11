@@ -126,6 +126,7 @@ jobs:
         env:
           VITE_APP_VERSION: ${{ steps.meta.outputs.version_name }}
           VITE_APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run lint

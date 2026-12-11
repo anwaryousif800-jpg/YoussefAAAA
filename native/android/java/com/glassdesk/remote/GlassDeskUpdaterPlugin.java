@@ -248,13 +248,16 @@ public class GlassDeskUpdaterPlugin extends Plugin {
 
     @PluginMethod
     public void setGithubRepo(PluginCall call) {
-        String repo = call.getString("repo", UpdateCheckWorker.DEFAULT_GITHUB_REPO);
-        if (repo != null && repo.matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
+        String repo = call.getString("repo", UpdateCheckWorker.getEffectiveGithubRepo(getContext()));
+        if (repo != null && repo.trim().equalsIgnoreCase(UpdateCheckWorker.LEGACY_GITHUB_REPO)) {
+            repo = UpdateCheckWorker.DEFAULT_GITHUB_REPO;
+        }
+        if (repo != null && repo.trim().matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
             SharedPreferences prefs = getContext().getSharedPreferences(
                     UpdateCheckWorker.PREFS_NAME,
                     Context.MODE_PRIVATE
             );
-            prefs.edit().putString(UpdateCheckWorker.KEY_GITHUB_REPO, repo).apply();
+            prefs.edit().putString(UpdateCheckWorker.KEY_GITHUB_REPO, repo.trim()).apply();
         }
         schedulePeriodicBackgroundChecks(getContext());
         JSObject ret = new JSObject();
@@ -274,7 +277,7 @@ public class GlassDeskUpdaterPlugin extends Plugin {
 
     @PluginMethod
     public void fetchLatestRelease(PluginCall call) {
-        String repo = call.getString("repo", UpdateCheckWorker.DEFAULT_GITHUB_REPO);
+        String repo = call.getString("repo", UpdateCheckWorker.getEffectiveGithubRepo(getContext()));
         new Thread(() -> {
             UpdateCheckWorker.ReleaseCandidate candidate =
                     UpdateCheckWorker.fetchLatestReleaseCandidate(repo);

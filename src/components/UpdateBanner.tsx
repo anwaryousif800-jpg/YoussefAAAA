@@ -25,8 +25,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({ release, platform, o
   const canUseNativeInstaller =
     typeof window !== 'undefined' &&
     Boolean(window.Capacitor?.Plugins?.GlassDeskUpdater?.downloadAndInstallApk) &&
-    isSafeHttps &&
-    downloadHref.toLowerCase().endsWith('.apk');
+    isSafeHttps;
 
   const handleNativeUpdateClick = async () => {
     setDownloadingNative(true);

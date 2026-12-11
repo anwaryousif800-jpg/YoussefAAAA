@@ -11,7 +11,11 @@ export const APP_VERSION_CODE: number = Number(
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION_CODE) || 100,
 );
 
-export const DEFAULT_GITHUB_REPO = 'anwaryousif800-jpg/hausefAAAA';
+export const DEFAULT_GITHUB_REPO: string =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GITHUB_REPO) ||
+  'anwaryousif800-jpg/YoussefAAAA';
+
+export const LEGACY_GITHUB_REPO = 'anwaryousif800-jpg/hausefAAAA';
 
 export const RELEASE_ADMIN_EMAIL = 'anwaryousif800@gmail.com';
 

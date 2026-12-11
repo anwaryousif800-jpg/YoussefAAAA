@@ -81,6 +81,7 @@ jobs:
         env:
           VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
           VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
       - name: Upload built web dist artifact
@@ -113,6 +114,7 @@ jobs:
         env:
           VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
           VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
@@ -197,6 +199,7 @@ jobs:
         env:
           VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
           VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npm version ${{ needs.compute-version.outputs.version_name }} --no-git-tag-version --allow-same-version

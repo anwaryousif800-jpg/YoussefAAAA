@@ -25,6 +25,11 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Never bundle AI Studio chat attachment media (videos/screenshots) into APK/EXE builds
+          const chatMediaInDist = path.resolve(distDir, 'assets', 'aistudio');
+          if (fs.existsSync(chatMediaInDist)) {
+            fs.rmSync(chatMediaInDist, {recursive: true, force: true});
+          }
         },
       },
     ],

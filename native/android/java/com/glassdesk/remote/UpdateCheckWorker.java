@@ -43,7 +43,8 @@ public class UpdateCheckWorker extends Worker {
     public static final String PREFS_NAME = "glassdesk_updater_prefs";
     public static final String KEY_GITHUB_REPO = "github_repo";
     public static final String KEY_LAST_NOTIFIED_VERSION = "last_notified_version";
-    public static final String DEFAULT_GITHUB_REPO = "anwaryousif800-jpg/hausefAAAA";
+    public static final String DEFAULT_GITHUB_REPO = "anwaryousif800-jpg/YoussefAAAA";
+    public static final String LEGACY_GITHUB_REPO = "anwaryousif800-jpg/hausefAAAA";
     public static final String CHANNEL_ID = "glassdesk_updates_channel_v2";
     public static final int NOTIFICATION_ID = 9042;
 
@@ -84,12 +85,48 @@ public class UpdateCheckWorker extends Worker {
     }
 
     /**
+     * Resolves the real GitHub repository from SharedPreferences or build-time string resource,
+     * automatically migrating the legacy dead repo slug (`hausefAAAA`) to `YoussefAAAA`.
+     */
+    public static String getEffectiveGithubRepo(Context context) {
+        String fallbackRepo = DEFAULT_GITHUB_REPO;
+        if (context != null) {
+            int resId = context.getResources().getIdentifier(
+                    "glassdesk_github_repo",
+                    "string",
+                    context.getPackageName()
+            );
+            if (resId != 0) {
+                String resRepo = context.getString(resId);
+                if (resRepo != null && resRepo.trim().matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
+                    fallbackRepo = resRepo.trim();
+                }
+            }
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String saved = prefs.getString(KEY_GITHUB_REPO, "");
+            if (saved != null && saved.trim().equalsIgnoreCase(LEGACY_GITHUB_REPO)) {
+                prefs.edit().putString(KEY_GITHUB_REPO, fallbackRepo).apply();
+                return fallbackRepo;
+            }
+            if (saved != null && saved.trim().matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
+                return saved.trim();
+            }
+            return fallbackRepo;
+        }
+        return fallbackRepo;
+    }
+
+    /**
      * Fetches the newest release directly from GitHub CDN (`latest-release.json`, zero API rate limit)
      * with fallback to GitHub REST Releases API.
      */
     static ReleaseCandidate fetchLatestReleaseCandidate(String repo) {
-        if (repo == null || !repo.matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
+        if (repo == null
+                || repo.trim().equalsIgnoreCase(LEGACY_GITHUB_REPO)
+                || !repo.trim().matches("^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")) {
             repo = DEFAULT_GITHUB_REPO;
+        } else {
+            repo = repo.trim();
         }
         // 1. Primary (Zero API rate limit): CDN-hosted latest-release.json
         ReleaseCandidate candidate = fetchFromCdnManifest(repo);
@@ -106,7 +143,7 @@ public class UpdateCheckWorker extends Worker {
      */
     public static boolean checkForUpdatesNow(Context context, boolean forceNotify) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String repo = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO);
+        String repo = getEffectiveGithubRepo(context);
         ReleaseCandidate candidate = fetchLatestReleaseCandidate(repo);
 
         if (candidate == null || candidate.apkUrl == null || candidate.apkUrl.isEmpty()) {
