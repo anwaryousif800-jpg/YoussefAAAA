@@ -17,6 +17,7 @@ import { BuildExportView } from './components/BuildExportView';
 import { LaunchReadinessView } from './components/LaunchReadinessView';
 import { UpdateBanner } from './components/UpdateBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { WindowsInstallBanner } from './components/WindowsInstallBanner';
 import { ApkAuthBridgeScreen } from './components/ApkAuthBridgeScreen';
 import {
   ANDROID_PERMISSIONS_ONBOARDING_KEY,
@@ -517,6 +518,10 @@ const GlassDeskShell: React.FC = () => {
 
           {/* Main Workspace Canvas */}
           <main className="flex-1 max-w-7xl w-full mx-auto px-4 md:px-8 py-6 md:py-8 pb-24 md:pb-12">
+            <div className="mb-6 empty:hidden">
+              <WindowsInstallBanner />
+            </div>
+
             {availableUpdate && dismissedUpdateCode !== availableUpdate.versionCode && (
               <div className="mb-6">
                 <UpdateBanner

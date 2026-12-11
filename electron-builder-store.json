@@ -1,0 +1,41 @@
+{
+  "appId": "com.glassdesk.remote.desktop",
+  "productName": "GlassDesk",
+  "copyright": "Copyright (c) 2026 GlassDesk",
+  "asar": true,
+  "compression": "normal",
+  "directories": {
+    "output": "release-store",
+    "buildResources": "build"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "firebase-applet-config.json",
+    "package.json"
+  ],
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "win": {
+    "icon": "electron/icon.ico",
+    "requestedExecutionLevel": "asInvoker",
+    "target": [
+      {
+        "target": "appx",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "GlassDesk-Store-${version}-${arch}.${ext}"
+  },
+  "appx": {
+    "applicationId": "GlassDesk",
+    "displayName": "GlassDesk Remote Desktop",
+    "identityName": "GlassDesk.RemoteDesktop",
+    "publisher": "CN=GlassDesk",
+    "publisherDisplayName": "GlassDesk",
+    "backgroundColor": "#090d16",
+    "languages": ["ar-EG", "en-US"],
+    "showNameOnTiles": true
+  }
+}

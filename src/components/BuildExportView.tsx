@@ -672,13 +672,13 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
                 </div>
                 <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
                   <li>
-                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه (من Edge أو Chrome) — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام ويدعم مشاركة الشاشة ونقل الملفات دون أن يعترضه Smart App Control نهائياً.
+                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه (أو افتح ملف <span className="font-mono-tabular">GlassDesk-Windows-Instant-App.url</span> من Releases) — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام وبدون أي اعتراض من Smart App Control.
                   </li>
                   <li>
-                    <strong className="text-sky-300">توقيع ملف EXE مجاناً (بما أن مستودعك عام Open Source):</strong> تم إضافة رخصة MIT ودعم تلقائي في GitHub Actions لكل من <strong className="text-white">SignPath Foundation</strong> (توقيع مجاني للمستودعات العامة عبر أسرار <span className="font-mono-tabular">SIGNPATH_API_TOKEN</span> و <span className="font-mono-tabular">SIGNPATH_ORGANIZATION_ID</span>) أو <strong className="text-white">Azure Trusted Signing</strong> (<span className="font-mono-tabular">AZURE_TENANT_ID / CLIENT_ID / CLIENT_SECRET</span>) أو شهادة PFX (<span className="font-mono-tabular">WIN_CSC_LINK</span>). بمجرد إضافة أي منها، يخرج كل ملف EXE موقّعاً رقمياً ويمر من Smart App Control فوراً.
+                    <strong className="text-sky-300">توقيع رسمي من مايكروسوفت مجاناً 100% عبر Microsoft Store:</strong> يبني GitHub Actions الآن ملف <span className="font-mono-tabular text-emerald-300">GlassDesk-Store-*.appx</span> تلقائياً في كل إصدار. افتح حساب مطوّر فردي <strong className="text-white">مجاني بالكامل ($0)</strong> على <span className="font-mono-tabular">storedeveloper.microsoft.com</span> وارفع ملف الـ <span className="font-mono-tabular">.appx</span> لتقوم مايكروسوفت نفسها بتوقيعه بشهادتها الرسمية فيعمل على كل أجهزة ويندوز 11 بدون Smart App Control.
                   </li>
                   <li>
-                    <strong className="text-white">عدم تشغيل EXE من داخل ملف ZIP:</strong> حمّل ملف <span className="font-mono-tabular text-sky-300">GlassDesk-Setup-*.exe</span> مباشرة من صفحة <strong className="text-white">GitHub Releases</strong> (وليس من ملف ZIP في Actions) لتفادي خطأ «تم رفض الوصول».
+                    <strong className="text-white">توقيع ملف EXE المباشر:</strong> مدعوم تلقائياً في GitHub Actions عبر <strong className="text-white">SignPath Foundation</strong> (مجاني للمستودع العام برخصة MIT) أو <strong className="text-white">Azure Trusted Signing</strong> أو شهادة PFX.
                   </li>
                 </ol>
               </div>

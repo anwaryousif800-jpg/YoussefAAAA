@@ -310,7 +310,16 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.equal(electronBuilder.nsis.perMachine, false);
   assert.equal(electronBuilder.nsis.allowElevation, false);
   assert.ok(fs.existsSync(path.resolve(process.cwd(), 'electron/icon.ico')));
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'electron-builder-store.json')));
   assert.ok(fs.existsSync(path.resolve(process.cwd(), 'LICENSE')));
+  for (const storeImg of [
+    'build/appx/StoreLogo.png',
+    'build/appx/Square44x44Logo.png',
+    'build/appx/Square150x150Logo.png',
+    'build/appx/Wide310x150Logo.png',
+  ]) {
+    assert.ok(fs.existsSync(path.resolve(process.cwd(), storeImg)), `Missing Store tile: ${storeImg}`);
+  }
 
   const ciCdYml = fs.readFileSync(
     path.resolve(process.cwd(), '.github/workflows/ci-cd.yml'),
@@ -318,6 +327,8 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   );
   assert.ok(ciCdYml.includes('AZURE_CODE_SIGNING_ACCOUNT_NAME'));
   assert.ok(ciCdYml.includes('SIGNPATH_API_TOKEN'));
+  assert.ok(ciCdYml.includes('electron-builder-store.json'));
+  assert.ok(ciCdYml.includes('GlassDesk-Windows-Instant-App.url'));
 
   const manifest = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.webmanifest'), 'utf8'),

@@ -264,11 +264,40 @@ jobs:
             }
           }
 
-      - name: Upload Windows EXE artifacts
+      - name: Build Microsoft Store AppX Package (Free Microsoft Signing for Smart App Control)
+        shell: pwsh
+        continue-on-error: true
+        env:
+          MS_STORE_IDENTITY_NAME: ${{ secrets.MS_STORE_IDENTITY_NAME }}
+          MS_STORE_PUBLISHER: ${{ secrets.MS_STORE_PUBLISHER }}
+          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ secrets.MS_STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $storeCfgPath = "electron-builder-store.json"
+          $cfg = Get-Content -Raw $storeCfgPath | ConvertFrom-Json
+          $publisher = if ($env:MS_STORE_PUBLISHER) { $env:MS_STORE_PUBLISHER } else { "CN=GlassDesk" }
+          if ($env:MS_STORE_IDENTITY_NAME) { $cfg.appx.identityName = $env:MS_STORE_IDENTITY_NAME }
+          $cfg.appx.publisher = $publisher
+          if ($env:MS_STORE_PUBLISHER_DISPLAY_NAME) { $cfg.appx.publisherDisplayName = $env:MS_STORE_PUBLISHER_DISPLAY_NAME }
+          $cfg | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "electron-builder-store.resolved.json"
+
+          # MakeAppx requires a packaging signature; Microsoft Store strips and re-signs it with Microsoft's official trusted certificate upon upload.
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $publisher -CertStoreLocation "Cert:\CurrentUser\My"
+          $pw = ConvertTo-SecureString -String "glassdesk-store-pkg" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "store-pkg-temp.pfx" -Password $pw | Out-Null
+          $env:CSC_IDENTITY_AUTO_DISCOVERY = "true"
+          $env:WIN_CSC_LINK = (Resolve-Path "store-pkg-temp.pfx").Path
+          $env:WIN_CSC_KEY_PASSWORD = "glassdesk-store-pkg"
+
+          npx electron-builder --win appx --config electron-builder-store.resolved.json --publish never
+          Remove-Item -Force -ErrorAction SilentlyContinue "store-pkg-temp.pfx", "electron-builder-store.resolved.json"
+
+      - name: Upload Windows EXE & Microsoft Store AppX artifacts
         uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Windows-EXE
-          path: release/GlassDesk-Setup-*.exe
+          path: |
+            release/GlassDesk-Setup-*.exe
+            release-store/GlassDesk-Store-*.appx
           retention-days: 30
 
   publish-github-release:
@@ -285,18 +314,24 @@ jobs:
         with:
           path: release-assets
 
-      - name: Generate latest-release.json, SHA256SUMS.txt & Create GitHub Release
+      - name: Generate latest-release.json, SHA256SUMS.txt, Windows Zero-Block Launcher & Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
           COMMIT_SHA: ${{ github.sha }}
           REPO_SLUG: ${{ github.repository }}
+          LIVE_WEB_URL: "https://ais-pre-ko7xcbusx2wkjhxrqdgjmf-18020495883.europe-west1.run.app/?install=windows"
         run: |
           TAG="v${VERSION_NAME}"
           ASSETS=()
           APK_NAME=""
           EXE_NAME=""
+          APPX_NAME=""
+
+          # Zero-block Windows 11 launcher (opens in Microsoft-signed Edge -> 1-click Desktop App install)
+          printf '[InternetShortcut]\r\nURL=%s\r\n' "$LIVE_WEB_URL" > release-assets/GlassDesk-Windows-Instant-App.url
+
           : > release-assets/SHA256SUMS.txt
           while IFS= read -r -d '' file; do
             ASSETS+=("$file")
@@ -305,8 +340,9 @@ jobs:
             case "$base" in
               *.apk) APK_NAME="$base" ;;
               *.exe) EXE_NAME="$base" ;;
+              *.appx) APPX_NAME="$base" ;;
             esac
-          done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" \) -print0)
+          done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.appx" -o -name "*.url" \) -print0)
 
           APK_URL=""
           if [ -n "$APK_NAME" ]; then
@@ -339,10 +375,10 @@ jobs:
           NOTES=$(cat <<EOF
           ## GlassDesk ${TAG} (Build ${VERSION_CODE})
 
-          - **تحميل مباشر لـ Windows EXE**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases) بدلاً من تحميل ملف ZIP من Actions لتجنب خطأ «تم رفض الوصول إلى المجلد المضغوط».
+          - **تشغيل فوري على ويندوز 11 بدون حظر Smart App Control**: افتح ملف \`GlassDesk-Windows-Instant-App.url\` (يفتح في Edge الموقّع من مايكروسوفت) واضغط زر التثبيت ليظهر GlassDesk كتطبيق سطح مكتب مستقل.
+          - **تطبيق Microsoft Store الرسمي (توقيع مايكروسوفت مجاني 100%)**: ملف \`${APPX_NAME:-GlassDesk-Store.appx}\` جاهز للرفع على حساب مطور Microsoft Store المجاني (\`storedeveloper.microsoft.com\`) ليُوقّع رسمياً من مايكروسوفت ويمر من Smart App Control على كل أجهزة ويندوز 11.
+          - **تحميل مباشر لـ Windows EXE**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases) وليس من ملف ZIP في Actions.
           - **تحديث مباشر بدون حذف البيانات (Android)**: يتم توقيع جميع نسخ الـ APK بنفس الشهادة الثابتة مع زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`).
-          - **التحقق الأمني**: مرفق ملف \`SHA256SUMS.txt\` لبصمات الملفات، ويدعم التوقيع الرقمي لويندوز تلقائياً عند إضافة \`WIN_CSC_LINK\` و \`WIN_CSC_KEY_PASSWORD\`.
-          - **جاهز للرجوع السريع (Rollback)**: تم حفظ هذا الإصدار كوسم دائم \`${TAG}\`.
           - **Commit**: \`${COMMIT_SHA}\`
           EOF
           )
