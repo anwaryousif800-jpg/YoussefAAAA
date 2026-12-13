@@ -291,19 +291,11 @@ jobs:
           npx electron-builder --win appx --config electron-builder-store.resolved.json --publish never
           Remove-Item -Force -ErrorAction SilentlyContinue "store-pkg-temp.pfx", "electron-builder-store.resolved.json"
 
-      - name: Add Zero-Block Windows 11 Instant Desktop App Launcher
-        shell: pwsh
-        run: |
-          $urlContent = "[InternetShortcut]`r`nURL=https://ais-pre-ko7xcbusx2wkjhxrqdgjmf-18020495883.europe-west1.run.app/?install=windows`r`n"
-          Set-Content -Path "release/GlassDesk-Windows-Instant-App.url" -Value $urlContent -NoNewline -Encoding ASCII
-
-      - name: Upload Windows Artifacts (Zero-Block Launcher + EXE)
+      - name: Upload Windows EXE Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GlassDesk-Windows-EXE
-          path: |
-            release/GlassDesk-Windows-Instant-App.url
-            release/GlassDesk-Setup-*.exe
+          path: release/GlassDesk-Setup-*.exe
           retention-days: 30
 
       - name: Upload Microsoft Store AppX (For storedeveloper.microsoft.com Upload Only)
@@ -329,23 +321,19 @@ jobs:
         with:
           path: release-assets
 
-      - name: Generate latest-release.json, SHA256SUMS.txt, Windows Zero-Block Launcher & Create GitHub Release
+      - name: Generate latest-release.json, SHA256SUMS.txt & Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION_NAME: ${{ needs.compute-version.outputs.version_name }}
           VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
           COMMIT_SHA: ${{ github.sha }}
           REPO_SLUG: ${{ github.repository }}
-          LIVE_WEB_URL: "https://ais-pre-ko7xcbusx2wkjhxrqdgjmf-18020495883.europe-west1.run.app/?install=windows"
         run: |
           TAG="v${VERSION_NAME}"
           ASSETS=()
           APK_NAME=""
           EXE_NAME=""
           APPX_NAME=""
-
-          # Zero-block Windows 11 launcher (opens in Microsoft-signed Edge -> 1-click Desktop App install)
-          printf '[InternetShortcut]\r\nURL=%s\r\n' "$LIVE_WEB_URL" > release-assets/GlassDesk-Windows-Instant-App.url
 
           : > release-assets/SHA256SUMS.txt
           while IFS= read -r -d '' file; do
@@ -357,7 +345,7 @@ jobs:
               *.exe) EXE_NAME="$base" ;;
               *.appx) APPX_NAME="$base" ;;
             esac
-          done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.appx" -o -name "*.url" \) -print0)
+          done < <(find release-assets -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.appx" \) -print0)
 
           APK_URL=""
           if [ -n "$APK_NAME" ]; then
@@ -390,9 +378,8 @@ jobs:
           NOTES=$(cat <<EOF
           ## GlassDesk ${TAG} (Build ${VERSION_CODE})
 
-          - **تشغيل فوري على ويندوز 11 بدون حظر Smart App Control**: افتح ملف \`GlassDesk-Windows-Instant-App.url\` (يفتح في Edge الموقّع من مايكروسوفت) واضغط زر التثبيت ليظهر GlassDesk كتطبيق سطح مكتب مستقل.
-          - **تطبيق Microsoft Store الرسمي (توقيع مايكروسوفت مجاني 100%)**: ملف \`${APPX_NAME:-GlassDesk-Store.appx}\` جاهز للرفع على حساب مطور Microsoft Store المجاني (\`storedeveloper.microsoft.com\`) ليُوقّع رسمياً من مايكروسوفت ويمر من Smart App Control على كل أجهزة ويندوز 11.
-          - **تحميل مباشر لـ Windows EXE**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases) وليس من ملف ZIP في Actions.
+          - **تطبيق ويندوز (Windows EXE)**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases). يعمل الآن بخادم محلي آمن (\`http://localhost\`) لإصلاح الشاشة السوداء ودعم تسجيل الدخول بجوجل ومشاركة الشاشة مباشرة داخل التطبيق.
+          - **تطبيق Microsoft Store الرسمي (توقيع مايكروسوفت مجاني 100%)**: ملف \`${APPX_NAME:-GlassDesk-Store.appx}\` جاهز للرفع على حساب مطور Microsoft Store المجاني (\`storedeveloper.microsoft.com\`).
           - **تحديث مباشر بدون حذف البيانات (Android)**: يتم توقيع جميع نسخ الـ APK بنفس الشهادة الثابتة مع زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`).
           - **Commit**: \`${COMMIT_SHA}\`
           EOF

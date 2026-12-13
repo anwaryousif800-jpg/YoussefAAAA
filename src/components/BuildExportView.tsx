@@ -672,7 +672,7 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
                 </div>
                 <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
                   <li>
-                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه (أو افتح ملف <span className="font-mono-tabular">GlassDesk-Windows-Instant-App.url</span> من Releases) — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام وبدون أي اعتراض من Smart App Control.
+                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه من Edge أو Chrome — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام وبدون أي اعتراض من Smart App Control.
                   </li>
                   <li>
                     <strong className="text-sky-300">توقيع رسمي من مايكروسوفت مجاناً 100% عبر Microsoft Store:</strong> يبني GitHub Actions الآن ملف <span className="font-mono-tabular text-emerald-300">GlassDesk-Store-*.appx</span> تلقائياً في كل إصدار. افتح حساب مطوّر فردي <strong className="text-white">مجاني بالكامل ($0)</strong> على <span className="font-mono-tabular">storedeveloper.microsoft.com</span> وارفع ملف الـ <span className="font-mono-tabular">.appx</span> لتقوم مايكروسوفت نفسها بتوقيعه بشهادتها الرسمية فيعمل على كل أجهزة ويندوز 11 بدون Smart App Control.

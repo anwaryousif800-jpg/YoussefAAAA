@@ -298,7 +298,14 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
 
   const electronMain = fs.readFileSync(path.resolve(process.cwd(), 'electron/main.cjs'), 'utf8');
   assert.ok(electronMain.includes('sandbox: true'));
+  assert.ok(electronMain.includes('contextIsolation: true'));
+  assert.ok(electronMain.includes('nodeIntegration: false'));
   assert.ok(electronMain.includes("mainWindow.webContents.on('will-navigate'"));
+  assert.ok(electronMain.includes("server.listen(port, '127.0.0.1'"), 'Electron static server must bind loopback-only');
+  assert.ok(electronMain.includes('http://localhost:${port}'), 'Electron must load bundled app over http://localhost for Vite assets and Firebase Auth');
+  assert.ok(electronMain.includes('rootDir + path.sep'), 'Electron static server must enforce path traversal boundary');
+  assert.ok(electronMain.includes('setDisplayMediaRequestHandler'), 'Electron must support getDisplayMedia screen sharing');
+  assert.equal(electronMain.includes('mainWindow.loadFile('), false, 'Must not load Vite root-relative build via file:// (causes blank screen)');
   assert.equal(electronMain.includes('powershell.exe'), false, 'Must not spawn powershell.exe (Windows Defender AV trigger)');
   assert.equal(electronMain.includes('mouse_event'), false, 'Must not embed Win32 mouse_event P/Invoke string');
 
@@ -313,10 +320,10 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(fs.existsSync(path.resolve(process.cwd(), 'electron-builder-store.json')));
   assert.ok(fs.existsSync(path.resolve(process.cwd(), 'LICENSE')));
   for (const storeImg of [
-    'build/appx/StoreLogo.png',
-    'build/appx/Square44x44Logo.png',
-    'build/appx/Square150x150Logo.png',
-    'build/appx/Wide310x150Logo.png',
+    'electron/appx/StoreLogo.png',
+    'electron/appx/Square44x44Logo.png',
+    'electron/appx/Square150x150Logo.png',
+    'electron/appx/Wide310x150Logo.png',
   ]) {
     assert.ok(fs.existsSync(path.resolve(process.cwd(), storeImg)), `Missing Store tile: ${storeImg}`);
   }
@@ -328,7 +335,6 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(ciCdYml.includes('AZURE_CODE_SIGNING_ACCOUNT_NAME'));
   assert.ok(ciCdYml.includes('SIGNPATH_API_TOKEN'));
   assert.ok(ciCdYml.includes('electron-builder-store.json'));
-  assert.ok(ciCdYml.includes('GlassDesk-Windows-Instant-App.url'));
 
   const manifest = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.webmanifest'), 'utf8'),
