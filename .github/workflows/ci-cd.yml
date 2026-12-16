@@ -97,9 +97,12 @@ jobs:
     name: Deploy Web & Installable Desktop PWA to GitHub Pages
     needs: compute-version
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -123,16 +126,54 @@ jobs:
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 
+      - name: Check GitHub Pages settings & publish gh-pages branch
+        id: pages_state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Publish built site to gh-pages branch so "Deploy from branch (gh-pages)" works immediately too
+          TMP_PAGES=$(mktemp -d)
+          cp -a dist/. "$TMP_PAGES/"
+          (
+            cd "$TMP_PAGES"
+            git init -q
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git checkout -q -b gh-pages
+            git add -A
+            git commit -q -m "Deploy GlassDesk v${{ needs.compute-version.outputs.version_name }} to GitHub Pages"
+            git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" gh-pages
+          )
+          rm -rf "$TMP_PAGES"
+
+          MODE=$(gh api "repos/${{ github.repository }}/pages" --jq '.build_type' 2>/dev/null || echo "disabled")
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "Detected GitHub Pages mode: $MODE"
+
+          if [ "$MODE" = "disabled" ]; then
+            echo "::warning::GitHub Pages is not enabled yet in Repository Settings. Go to https://github.com/${{ github.repository }}/settings/pages and set Source to 'GitHub Actions' (or Branch: gh-pages)."
+            {
+              echo "### تفعيل موقع GitHub Pages (خطوة واحدة فقط)"
+              echo "تم تجهيز ملفات الموقع بالفعل على فرع \`gh-pages\`، ولكن إعداد GitHub Pages في المستودع ما زال مغلقاً."
+              echo ""
+              echo "افتح الرابط: https://github.com/${{ github.repository }}/settings/pages"
+              echo "واختر **Source → GitHub Actions** (أو **Deploy from a branch → gh-pages**)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Setup GitHub Pages
+        if: steps.pages_state.outputs.mode == 'workflow'
         uses: actions/configure-pages@v5
 
       - name: Upload GitHub Pages artifact
+        if: steps.pages_state.outputs.mode == 'workflow'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.pages_state.outputs.mode == 'workflow'
         uses: actions/deploy-pages@v4
 
   build-android-apk:
