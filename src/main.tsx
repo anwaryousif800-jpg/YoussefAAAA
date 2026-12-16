@@ -12,6 +12,7 @@ if (
   !window.glassDeskElectron
 ) {
   window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => {});
+    const base = import.meta.env.BASE_URL || '/';
+    void navigator.serviceWorker.register(`${base}sw.js`, {scope: base}).catch(() => {});
   });
 }

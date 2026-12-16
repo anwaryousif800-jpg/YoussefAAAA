@@ -1,10 +1,10 @@
-const CACHE_NAME = 'glassdesk-shell-v1';
+const CACHE_NAME = 'glassdesk-shell-v2';
 const SHELL_ASSETS = [
-  '/',
-  '/manifest.webmanifest',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
+  './',
+  './manifest.webmanifest',
+  './icon.svg',
+  './pwa-192x192.png',
+  './pwa-512x512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (event) => {
           void caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
           return res;
         })
-        .catch(() => caches.match(req).then((cached) => cached || caches.match('/'))),
+        .catch(() => caches.match(req).then((cached) => cached || caches.match('./'))),
     );
     return;
   }

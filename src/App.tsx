@@ -428,7 +428,7 @@ const GlassDeskShell: React.FC = () => {
       <div className="fixed inset-0 -z-10 bg-[#090d16]">
         {bgLoaded && (
           <img
-            src="/src/assets/images/ambient_glass_bg_1796771840271.jpg"
+            src={`${import.meta.env.BASE_URL}src/assets/images/ambient_glass_bg_1796771840271.jpg`}
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"

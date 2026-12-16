@@ -17,6 +17,8 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   APP_VERSION_CODE,
   APP_VERSION_NAME,
+  getGithubPagesHost,
+  getGithubPagesUrl,
   RELEASE_ADMIN_EMAIL,
 } from '../lib/appVersion';
 import { FIREBASE_CONFIG_META } from '../lib/firebase';
@@ -662,23 +664,58 @@ export const BuildExportView: React.FC<BuildExportViewProps> = ({
 
               <div className="space-y-3 pt-2">
                 <h3 className="text-sm font-semibold text-white">
-                  حل حظر «التحكم الذكي في التطبيقات» (Windows 11 Smart App Control) نهائياً
+                  موقع الويب على GitHub Pages وتثبيت تطبيق ويندوز بدون حظر
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  عند تفعيل <strong className="text-white">التحكم الذكي في التطبيقات (Smart App Control)</strong> في ويندوز 11، يمنع النظام تشغيل <strong className="text-white">أي ملف EXE غير موقّع بشهادة ناشر معتمدة</strong> تلقائياً بدون زر «تشغيل على أي حال». لديك ٣ حلول حقيقية وجاهزة:
+                  يتم نشر GlassDesk تلقائياً كموقع ويب رسمي على GitHub Pages وتثبيته مباشرة على ويندوز كتطبيق مستقل من متصفح Edge أو Chrome بدون أي حظر من Smart App Control:
                 </p>
+
+                <div className="rounded-2xl bg-slate-950/75 border border-sky-400/25 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <a
+                    href={getGithubPagesUrl(githubRepo)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="text-xs font-mono-tabular text-sky-300 hover:text-sky-200 underline underline-offset-4 break-all"
+                  >
+                    {getGithubPagesUrl(githubRepo)}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('pages-url', getGithubPagesUrl(githubRepo))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-slate-100 min-h-[36px] shrink-0 cursor-pointer"
+                  >
+                    {copiedId === 'pages-url' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedId === 'pages-url' ? 'تم النسخ' : 'نسخ رابط الموقع'}</span>
+                  </button>
+                </div>
+
                 <div className="pt-1">
                   <PWAInstallButton />
                 </div>
+
                 <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
                   <li>
-                    <strong className="text-emerald-300">الحل الفوري المجاني (يعمل الآن بدون أي حظر):</strong> ثبّت GlassDesk كتطبيق سطح مكتب مستقل عبر الزر أعلاه من Edge أو Chrome — يظهر بأيقونة مستقلة على سطح المكتب وشريط المهام وبدون أي اعتراض من Smart App Control.
+                    <strong className="text-emerald-300">تفعيل GitHub Pages (مرة واحدة فقط):</strong> من مستودعك على GitHub ← <span className="font-mono-tabular text-white">Settings → Pages → Source</span> اختر <strong className="text-white">GitHub Actions</strong>.
                   </li>
                   <li>
-                    <strong className="text-sky-300">توقيع رسمي من مايكروسوفت مجاناً 100% عبر Microsoft Store:</strong> يبني GitHub Actions الآن ملف <span className="font-mono-tabular text-emerald-300">GlassDesk-Store-*.appx</span> تلقائياً في كل إصدار. افتح حساب مطوّر فردي <strong className="text-white">مجاني بالكامل ($0)</strong> على <span className="font-mono-tabular">storedeveloper.microsoft.com</span> وارفع ملف الـ <span className="font-mono-tabular">.appx</span> لتقوم مايكروسوفت نفسها بتوقيعه بشهادتها الرسمية فيعمل على كل أجهزة ويندوز 11 بدون Smart App Control.
+                    <strong className="text-sky-300">تفعيل تسجيل الدخول بحساب Google على الموقع (مرة واحدة):</strong> أضف النطاق{' '}
+                    <button
+                      type="button"
+                      onClick={() => void copyText('pages-host', getGithubPagesHost(githubRepo))}
+                      dir="ltr"
+                      className="font-mono-tabular text-emerald-300 underline underline-offset-2 cursor-pointer"
+                    >
+                      {getGithubPagesHost(githubRepo)}
+                    </button>{' '}
+                    {copiedId === 'pages-host' ? '(تم النسخ!) ' : ''}داخل Firebase Console ← Authentication ← Settings ← Authorized domains.
                   </li>
                   <li>
-                    <strong className="text-white">توقيع ملف EXE المباشر:</strong> مدعوم تلقائياً في GitHub Actions عبر <strong className="text-white">SignPath Foundation</strong> (مجاني للمستودع العام برخصة MIT) أو <strong className="text-white">Azure Trusted Signing</strong> أو شهادة PFX.
+                    <strong className="text-white">التثبيت على ويندوز:</strong> افتح رابط الموقع في Edge أو Chrome واضغط <strong className="text-white">«تثبيت على ويندوز»</strong> ليُثبّت التطبيق بأيقونة مستقلة على سطح المكتب مع مشاركة الشاشة ونقل الملفات وتطبيق الأندرويد.
                   </li>
                 </ol>
               </div>

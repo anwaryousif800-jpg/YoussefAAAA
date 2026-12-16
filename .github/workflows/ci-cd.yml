@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -90,6 +92,48 @@ jobs:
           name: glassdesk-web-dist-v${{ needs.compute-version.outputs.version_name }}
           path: dist/
           retention-days: 14
+
+  deploy-github-pages:
+    name: Deploy Web & Installable Desktop PWA to GitHub Pages
+    needs: compute-version
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Build Web + PWA for GitHub Pages (/YoussefAAAA/)
+        env:
+          VITE_APP_VERSION: ${{ needs.compute-version.outputs.version_name }}
+          VITE_APP_VERSION_CODE: ${{ needs.compute-version.outputs.version_code }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+        run: |
+          npm run build
+          cp dist/index.html dist/404.html
+          touch dist/.nojekyll
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
 
   build-android-apk:
     name: Build Consistently Signed In-Place Updatable Android APK
@@ -375,11 +419,15 @@ jobs:
 
           echo "Publishing release ${TAG} (${#ASSETS[@]} asset(s)) for commit ${COMMIT_SHA}"
 
+          REPO_OWNER="${REPO_SLUG%%/*}"
+          REPO_NAME="${REPO_SLUG##*/}"
+          PAGES_URL="https://${REPO_OWNER}.github.io/${REPO_NAME}/"
+
           NOTES=$(cat <<EOF
           ## GlassDesk ${TAG} (Build ${VERSION_CODE})
 
-          - **تطبيق ويندوز (Windows EXE)**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases). يعمل الآن بخادم محلي آمن (\`http://localhost\`) لإصلاح الشاشة السوداء ودعم تسجيل الدخول بجوجل ومشاركة الشاشة مباشرة داخل التطبيق.
-          - **تطبيق Microsoft Store الرسمي (توقيع مايكروسوفت مجاني 100%)**: ملف \`${APPX_NAME:-GlassDesk-Store.appx}\` جاهز للرفع على حساب مطور Microsoft Store المجاني (\`storedeveloper.microsoft.com\`).
+          - **موقع الويب وتطبيق ويندوز المباشر (GitHub Pages — بدون حظر)**: افتح الموقع مباشرة عبر Chrome أو Edge: ${PAGES_URL} واضغط **«تثبيت على ويندوز»** ليُثبّت GlassDesk كتطبيق سطح مكتب مستقل.
+          - **تطبيق ويندوز (Windows EXE)**: حمّل ملف \`${EXE_NAME}\` مباشرة من هذه الصفحة (Releases).
           - **تحديث مباشر بدون حذف البيانات (Android)**: يتم توقيع جميع نسخ الـ APK بنفس الشهادة الثابتة مع زيادة \`versionCode\` تلقائياً (\`${VERSION_CODE}\`).
           - **Commit**: \`${COMMIT_SHA}\`
           EOF

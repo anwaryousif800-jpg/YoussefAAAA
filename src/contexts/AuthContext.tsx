@@ -606,6 +606,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+        const host = window.location.hostname;
+        setAuthError(
+          `النطاق (${host}) غير مُضاف بعد في قائمة النطاقات المصرّح بها داخل Firebase: افتح Firebase Console ← Authentication ← Settings ← Authorized domains وأضف ${host}`,
+        );
+        return;
+      }
+
       const sanitized = recordObservabilityEvent({
         source: 'auth',
         severity: 'warn',

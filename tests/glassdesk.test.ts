@@ -335,11 +335,16 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(ciCdYml.includes('AZURE_CODE_SIGNING_ACCOUNT_NAME'));
   assert.ok(ciCdYml.includes('SIGNPATH_API_TOKEN'));
   assert.ok(ciCdYml.includes('electron-builder-store.json'));
+  assert.ok(ciCdYml.includes('deploy-github-pages:'));
+  assert.ok(ciCdYml.includes('actions/deploy-pages@v4'));
+  assert.ok(ciCdYml.includes('VITE_BASE_PATH: /${{ github.event.repository.name }}/'));
 
   const manifest = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'public/manifest.webmanifest'), 'utf8'),
   );
-  assert.equal(manifest.id, '/');
+  assert.equal(manifest.id, './');
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
   assert.equal(manifest.display, 'standalone');
   assert.ok(
     manifest.icons.some((i: { sizes: string; purpose: string }) => i.sizes === '192x192' && i.purpose === 'any'),

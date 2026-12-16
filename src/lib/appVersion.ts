@@ -19,6 +19,19 @@ export const LEGACY_GITHUB_REPO = 'anwaryousif800-jpg/hausefAAAA';
 
 export const RELEASE_ADMIN_EMAIL = 'anwaryousif800@gmail.com';
 
+export function getGithubPagesHost(repo = DEFAULT_GITHUB_REPO): string {
+  const [owner] = repo.split('/');
+  const cleanOwner = (owner || 'anwaryousif800-jpg').toLowerCase();
+  return `${cleanOwner}.github.io`;
+}
+
+export function getGithubPagesUrl(repo = DEFAULT_GITHUB_REPO): string {
+  const [owner, name] = repo.split('/');
+  const cleanOwner = (owner || 'anwaryousif800-jpg').toLowerCase();
+  const cleanRepo = name || 'YoussefAAAA';
+  return `https://${cleanOwner}.github.io/${cleanRepo}/`;
+}
+
 export function parseSemver(version: string): [number, number, number] {
   const cleaned = version.trim().replace(/^v/i, '');
   const parts = cleaned.split('.').map((n) => parseInt(n.replace(/[^0-9]/g, ''), 10) || 0);

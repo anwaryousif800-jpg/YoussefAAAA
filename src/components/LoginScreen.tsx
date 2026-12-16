@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { isCapacitorNativeApp } from '../lib/apkAuthBridge';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export const LoginScreen: React.FC = () => {
   const { signInWithGoogle, completeManualApkAuthCode, authLoading, authError } = useAuth();
@@ -168,6 +169,12 @@ export const LoginScreen: React.FC = () => {
                     </button>
                   </form>
                 )}
+              </div>
+            )}
+
+            {!isNativeApk && (
+              <div className="pt-1 flex justify-center">
+                <PWAInstallButton />
               </div>
             )}
 
