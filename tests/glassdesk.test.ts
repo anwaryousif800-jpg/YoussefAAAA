@@ -7,6 +7,7 @@ import { sanitizeUserError } from '../src/lib/errorSanitizer.ts';
 import {
   classifyPeerConnectionState,
   LocalIceCandidateBuffer,
+  normalizeSdp,
 } from '../src/lib/webrtcSession.ts';
 import {
   BACKUP_SCHEMA_VERSION,
@@ -114,6 +115,15 @@ test('classifyPeerConnectionState treats transient disconnected state as recover
   assert.equal(classifyPeerConnectionState('failed'), 'failed');
   assert.equal(classifyPeerConnectionState('closed'), 'closed');
   assert.equal(classifyPeerConnectionState('connecting'), 'ignore');
+});
+
+test('normalizeSdp preserves CRLF endings and repairs trimmed SDPs from Firestore', () => {
+  const trimmedSdp = 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=rtcp-mux';
+  const repaired = normalizeSdp(trimmedSdp);
+  assert.equal(repaired.endsWith('\r\n'), true);
+  assert.equal(repaired, 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=rtcp-mux\r\n');
+  assert.equal(normalizeSdp(repaired), repaired);
+  assert.equal(normalizeSdp('   '), '');
 });
 
 test('Database backup checksum detects tampering and validates intact backups', async () => {

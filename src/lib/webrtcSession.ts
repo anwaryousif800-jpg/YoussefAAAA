@@ -77,6 +77,22 @@ export class LocalIceCandidateBuffer {
   }
 }
 
+export function normalizeSdp(rawSdp: string): string {
+  if (!rawSdp || !rawSdp.trim()) return '';
+  const normalized = rawSdp
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/^\n+/, '')
+    .replace(/\n*$/, '\n')
+    .replace(/\n/g, '\r\n');
+  if (normalized.length <= BLUEPRINT_LIMITS.SDP_MAX) {
+    return normalized;
+  }
+  const sliced = normalized.slice(0, BLUEPRINT_LIMITS.SDP_MAX - 2);
+  const lastCrlf = sliced.lastIndexOf('\r\n');
+  return lastCrlf > 0 ? sliced.slice(0, lastCrlf + 2) : `${sliced}\r\n`;
+}
+
 export function classifyPeerConnectionState(
   state: RTCPeerConnectionState | undefined,
 ): 'connected' | 'recover' | 'failed' | 'closed' | 'ignore' {
@@ -285,7 +301,7 @@ export class GlassDeskSessionEngine {
         viewerDeviceId: '',
         viewerDeviceName: '',
         status: 'waiting',
-        offerSdp: sanitizeString(offer.sdp || '', BLUEPRINT_LIMITS.SDP_MAX),
+        offerSdp: normalizeSdp(offer.sdp || ''),
         answerSdp: '',
         allowControl: params.allowControl,
         allowFiles: params.allowFiles,
@@ -362,7 +378,21 @@ export class GlassDeskSessionEngine {
       }
     };
 
-    await this.pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: data.offerSdp }));
+    const normalizedOfferSdp = normalizeSdp(data.offerSdp);
+    if (!normalizedOfferSdp) {
+      throw new Error('بيانات الجلسة غير مكتملة. أعد بدء مشاركة الشاشة على الجهاز الآخر.');
+    }
+
+    try {
+      await this.pc.setRemoteDescription(
+        new RTCSessionDescription({ type: 'offer', sdp: normalizedOfferSdp }),
+      );
+    } catch {
+      await this.stopSession(false);
+      throw new Error(
+        'تعذر قراءة جلسة الجهاز الآخر. أوقف مشاركة الشاشة على الجهاز الآخر ثم أعد تفعيلها لإنشاء رمز جديد.',
+      );
+    }
     this.remoteDescriptionSet = true;
 
     const answer = await this.pc.createAnswer();
@@ -378,7 +408,7 @@ export class GlassDeskSessionEngine {
         viewerDeviceId: sanitizeId(params.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX),
         viewerDeviceName: safeViewerName,
         status: 'connecting',
-        answerSdp: sanitizeString(answer.sdp || '', BLUEPRINT_LIMITS.SDP_MAX),
+        answerSdp: normalizeSdp(answer.sdp || ''),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -536,11 +566,15 @@ export class GlassDeskSessionEngine {
             this.callbacks.onPeerInfoChange?.(data.viewerDeviceName);
           }
           if (data.answerSdp && !this.remoteDescriptionSet && this.pc) {
+            const normalizedAnswerSdp = normalizeSdp(data.answerSdp);
+            if (!normalizedAnswerSdp) return;
             this.remoteDescriptionSet = true;
             this.callbacks.onStatusChange('connecting');
             this.armHandshakeTimeout();
             void this.pc
-              .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: data.answerSdp }))
+              .setRemoteDescription(
+                new RTCSessionDescription({ type: 'answer', sdp: normalizedAnswerSdp }),
+              )
               .then(() => this.flushPendingCandidates())
               .catch((err) => {
                 this.callbacks.onError(`تعذر إتمام المصافحة: ${err instanceof Error ? err.message : String(err)}`);

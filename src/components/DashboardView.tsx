@@ -106,13 +106,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [devices, platformFilter, searchQuery]);
 
-  const waitingOwnSessions = useMemo(
-    () =>
-      activeSessions.filter(
-        (s) => s.status === 'waiting' && s.hostDeviceId !== localDevice.deviceId,
-      ),
-    [activeSessions, localDevice.deviceId],
-  );
+  const waitingOwnSessions = useMemo(() => {
+    const cutoffMs = Date.now() - 45 * 60 * 1000;
+    return activeSessions.filter((s) => {
+      if (s.status !== 'waiting' || s.hostDeviceId === localDevice.deviceId) return false;
+      const createdMs = s.createdAt?.toMillis?.();
+      return !createdMs || createdMs >= cutoffMs;
+    });
+  }, [activeSessions, localDevice.deviceId]);
 
   const renderPlatformIcon = (platform: PlatformType) => {
     if (platform === 'android') return <Smartphone className="w-4 h-4 text-sky-300 shrink-0" />;

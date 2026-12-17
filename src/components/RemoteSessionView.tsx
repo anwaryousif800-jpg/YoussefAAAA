@@ -353,7 +353,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 ref={videoRef}
                 autoPlay
                 playsInline
-                muted={role === 'host'}
+                muted
                 className="w-full h-full object-contain"
               />
             ) : (
