@@ -63,6 +63,19 @@ const UPDATER_COMPONENTS = `        <service
                 <action android:name="com.glassdesk.remote.ACTION_DOWNLOAD_UPDATE" />
             </intent-filter>
         </receiver>
+        <service
+            android:name=".GlassDeskAccessibilityService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="GlassDesk التحكم الكامل عن بُعد"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/glassdesk_accessibility_service" />
+        </service>
         <receiver
             android:name=".DownloadCompleteReceiver"
             android:exported="true">
@@ -126,6 +139,12 @@ export function patchAndroidManifestXml(xml) {
       updated.slice(0, appCloseIdx) +
       `${UPDATER_COMPONENTS}\n    ` +
       updated.slice(appCloseIdx);
+  } else if (!updated.includes('android:name=".GlassDeskAccessibilityService"')) {
+    const appCloseIdx = updated.lastIndexOf('</application>');
+    if (appCloseIdx !== -1) {
+      const accService = `        <service\n            android:name=".GlassDeskAccessibilityService"\n            android:enabled="true"\n            android:exported="true"\n            android:label="GlassDesk التحكم الكامل عن بُعد"\n            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">\n            <intent-filter>\n                <action android:name="android.accessibilityservice.AccessibilityService" />\n            </intent-filter>\n            <meta-data\n                android:name="android.accessibilityservice"\n                android:resource="@xml/glassdesk_accessibility_service" />\n        </service>\n    `;
+      updated = updated.slice(0, appCloseIdx) + accService + updated.slice(appCloseIdx);
+    }
   }
 
   return updated;
@@ -202,7 +221,7 @@ export function buildGoogleAuthStringsXml(
   const safeRepo = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(clean(githubRepo))
     ? clean(githubRepo)
     : 'anwaryousif800-jpg/YoussefAAAA';
-  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n    <string name="glassdesk_firebase_api_key" translatable="false">${apiKey}</string>\n    <string name="glassdesk_firebase_project_id" translatable="false">${projectId}</string>\n    <string name="glassdesk_firebase_database_id" translatable="false">${databaseId}</string>\n    <string name="glassdesk_github_repo" translatable="false">${safeRepo}</string>\n</resources>\n`;
+  return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="glassdesk_google_web_client_id" translatable="false">${clientId}</string>\n    <string name="glassdesk_firebase_api_key" translatable="false">${apiKey}</string>\n    <string name="glassdesk_firebase_project_id" translatable="false">${projectId}</string>\n    <string name="glassdesk_firebase_database_id" translatable="false">${databaseId}</string>\n    <string name="glassdesk_github_repo" translatable="false">${safeRepo}</string>\n    <string name="glassdesk_accessibility_description" translatable="false">يسمح لتطبيق GlassDesk بتنفيذ نقرات اللمس والتمرير والكتابة وأزرار النظام عند التحكم عن بُعد في جهازك.</string>\n</resources>\n`;
 }
 
 function generateApkAuthAssets(rootDir) {
@@ -248,6 +267,18 @@ function copyNativeDrawables(rootDir) {
   }
 }
 
+function copyNativeXmlConfigs(rootDir) {
+  const srcDir = path.resolve(rootDir, 'native/android/res/xml');
+  const destDir = path.resolve(rootDir, 'android/app/src/main/res/xml');
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const file of fs.readdirSync(srcDir)) {
+    if (file.endsWith('.xml')) {
+      fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
+    }
+  }
+}
+
 const isMain =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -280,7 +311,8 @@ if (isMain) {
 
   copyNativeJavaSources(rootDir);
   copyNativeDrawables(rootDir);
+  copyNativeXmlConfigs(rootDir);
   generateApkAuthAssets(rootDir);
 
-  console.log('Configured AndroidManifest, WorkManager & Play Services Auth deps, MediaProjection service, FileProvider paths, drawables, and native Java classes.');
+  console.log('Configured AndroidManifest, WorkManager & Play Services Auth deps, MediaProjection, AccessibilityService, FileProvider paths, drawables, and native Java classes.');
 }

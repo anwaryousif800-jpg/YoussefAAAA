@@ -7,6 +7,7 @@ import { sanitizeUserError } from '../src/lib/errorSanitizer.ts';
 import {
   classifyPeerConnectionState,
   LocalIceCandidateBuffer,
+  MultiControllerCoordinator,
   normalizeSdp,
 } from '../src/lib/webrtcSession.ts';
 import {
@@ -126,6 +127,75 @@ test('normalizeSdp preserves CRLF endings and repairs trimmed SDPs from Firestor
   assert.equal(normalizeSdp('   '), '');
 });
 
+test('MultiControllerCoordinator isolates per-controller cursors, permissions, and keyboard focus anchors', () => {
+  const coord = new MultiControllerCoordinator();
+  const c1 = coord.registerController({
+    peerId: 'peer_one_123',
+    deviceId: 'dev_phone_1',
+    deviceName: 'Phone 1',
+    platform: 'android',
+  });
+  const c2 = coord.registerController({
+    peerId: 'peer_two_456',
+    deviceId: 'dev_pc_2',
+    deviceName: 'Laptop 2',
+    platform: 'windows',
+  });
+
+  assert.notEqual(c1.color, c2.color, 'Each simultaneous controller gets a distinct cursor color');
+
+  // Hovering in multi-controller mode updates virtual pointer ONLY (does not fight over OS pointer)
+  const hover1 = coord.processIncomingControl('peer_one_123', { type: 'move', x: 0.25, y: 0.3 }, true);
+  assert.equal(hover1.pointer?.controllerColor, c1.color);
+  assert.equal(hover1.nativeEvents.length, 0);
+
+  // Controller 1 clicks top-left window -> establishes focus anchor (0.2, 0.2)
+  const click1 = coord.processIncomingControl(
+    'peer_one_123',
+    { type: 'click', x: 0.2, y: 0.2, button: 'left' },
+    true,
+  );
+  assert.equal(click1.nativeEvents.length, 1);
+
+  // Controller 2 clicks bottom-right window -> establishes focus anchor (0.8, 0.85)
+  const click2 = coord.processIncomingControl(
+    'peer_two_456',
+    { type: 'click', x: 0.8, y: 0.85, button: 'left' },
+    true,
+  );
+  assert.equal(click2.nativeEvents.length, 1);
+  assert.equal(coord.getLastKeyboardControllerId(), 'peer_two_456');
+
+  // When Controller 1 types now, coordinator injects focus click back to (0.2, 0.2) before typing
+  const type1 = coord.processIncomingControl('peer_one_123', { type: 'text', text: 'مرحبا' }, true);
+  assert.equal(type1.nativeEvents.length, 2);
+  assert.deepEqual(type1.nativeEvents[0], {
+    type: 'click',
+    x: 0.2,
+    y: 0.2,
+    button: 'left',
+    controllerId: 'peer_one_123',
+  });
+  assert.deepEqual(type1.nativeEvents[1], {
+    type: 'text',
+    text: 'مرحبا',
+    controllerId: 'peer_one_123',
+  });
+
+  // Revoking keyboard from Controller 2 blocks keyboard events while allowing mouse
+  coord.updatePermissions('peer_two_456', { allowKeyboard: false });
+  const blockedKey = coord.processIncomingControl('peer_two_456', { type: 'text', text: 'hi' }, true);
+  assert.equal(blockedKey.nativeEvents.length, 0);
+  const allowedClick = coord.processIncomingControl(
+    'peer_two_456',
+    { type: 'click', x: 0.6, y: 0.6, button: 'left' },
+    true,
+  );
+  assert.equal(allowedClick.nativeEvents.length, 1);
+
+  assert.equal(coord.getPointerVisuals().length, 2);
+});
+
 test('Database backup checksum detects tampering and validates intact backups', async () => {
   const payload: GlassDeskBackupPayload = {
     schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -168,6 +238,8 @@ test('Security spec covers all 12 Dirty Dozen cases and firestore.rules has defa
   assert.ok(rulesText.includes('allow read, write: if false;'), 'Default deny must exist');
   assert.equal(/allow\s+(read|write|get|list|create|update|delete):\s*if\s+true\s*;/.test(rulesText), false);
   assert.ok(rulesText.includes('match /errorLogs/{logId}'), 'errorLogs rules must exist');
+  assert.ok(rulesText.includes('match /peers/{peerId}'), 'multi-controller peers rules must exist');
+  assert.ok(rulesText.includes('isValidSessionPeer'), 'SessionPeer validator must exist');
   assert.ok(rulesText.includes('match /appReleases/{releaseId}'), 'appReleases rules must exist');
   assert.ok(rulesText.includes('match /broadcasts/{broadcastId}'), 'broadcasts rules must exist');
   assert.ok(rulesText.includes('isValidBroadcastNotification'), 'broadcasts validator must exist');
@@ -273,6 +345,8 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(once.includes('android.permission.FOREGROUND_SERVICE_DATA_SYNC'));
   assert.ok(once.includes('android:name=".ScreenCaptureService"'));
   assert.ok(once.includes('android:foregroundServiceType="mediaProjection"'));
+  assert.ok(once.includes('android:name=".GlassDeskAccessibilityService"'));
+  assert.ok(once.includes('android.permission.BIND_ACCESSIBILITY_SERVICE'));
   assert.ok(once.includes('android:name=".GlassDeskNotificationService"'));
   assert.ok(once.includes('android:foregroundServiceType="dataSync"'));
   assert.ok(once.includes('android:name=".UpdateInstallerActivity"'));
@@ -301,6 +375,7 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
     'GlassDeskUpdaterPlugin.java',
     'GlassDeskNotificationService.java',
     'GlassDeskRemotePlugin.java',
+    'GlassDeskAccessibilityService.java',
     'ScreenCaptureService.java',
     'LocalAuthBridgeServer.java',
     'UpdateCheckWorker.java',
@@ -312,6 +387,12 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   ]) {
     assert.ok(fs.existsSync(path.join(javaDir, file)), `Missing native updater/remote file: ${file}`);
   }
+  assert.ok(
+    fs.existsSync(
+      path.resolve(process.cwd(), 'native/android/res/xml/glassdesk_accessibility_service.xml'),
+    ),
+    'Missing AccessibilityService XML config',
+  );
 
   assert.ok(
     fs.existsSync(
@@ -353,6 +434,9 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(electronMain.includes('http://localhost:${port}'), 'Electron must load bundled app over http://localhost for Vite assets and Firebase Auth');
   assert.ok(electronMain.includes('rootDir + path.sep'), 'Electron static server must enforce path traversal boundary');
   assert.ok(electronMain.includes('setDisplayMediaRequestHandler'), 'Electron must support getDisplayMedia screen sharing');
+  assert.ok(electronMain.includes("require('koffi')"), 'Electron must load koffi for system-wide Win32 SendInput control');
+  assert.ok(electronMain.includes('SendInput'), 'Electron must support Win32 SendInput system-wide control');
+  assert.ok(electronMain.includes('KEYEVENTF_UNICODE'), 'Electron must support Unicode typing via SendInput');
   assert.equal(electronMain.includes('mainWindow.loadFile('), false, 'Must not load Vite root-relative build via file:// (causes blank screen)');
   assert.equal(electronMain.includes('powershell.exe'), false, 'Must not spawn powershell.exe (Windows Defender AV trigger)');
   assert.equal(electronMain.includes('mouse_event'), false, 'Must not embed Win32 mouse_event P/Invoke string');

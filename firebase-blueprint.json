@@ -176,6 +176,98 @@
         "updatedAt"
       ]
     },
+    "SessionPeer": {
+      "title": "SessionPeer",
+      "description": "Dedicated per-controller WebRTC peer signaling and isolated input permissions inside a multi-controller host session.",
+      "type": "object",
+      "properties": {
+        "peerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewerDeviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewerDeviceName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "viewerPlatform": {
+          "type": "string",
+          "enum": ["android", "windows", "web"]
+        },
+        "cursorColor": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["requesting", "offering", "answering", "connected", "ended"]
+        },
+        "offerSdp": {
+          "type": "string",
+          "maxLength": 65000
+        },
+        "answerSdp": {
+          "type": "string",
+          "maxLength": 65000
+        },
+        "allowMouse": {
+          "type": "boolean"
+        },
+        "allowKeyboard": {
+          "type": "boolean"
+        },
+        "allowFiles": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "peerId",
+        "sessionId",
+        "hostUid",
+        "viewerUid",
+        "viewerDeviceId",
+        "viewerDeviceName",
+        "viewerPlatform",
+        "cursorColor",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "allowMouse",
+        "allowKeyboard",
+        "allowFiles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "IceCandidate": {
       "title": "IceCandidate",
       "description": "WebRTC ICE candidate exchanged inside a remote session subcollection.",
@@ -434,7 +526,15 @@
     },
     "/sessions/{sessionId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
-      "description": "ICE candidates belonging to a specific remote session."
+      "description": "Legacy ICE candidates belonging to a specific remote session."
+    },
+    "/sessions/{sessionId}/peers/{peerId}": {
+      "schema": { "$ref": "#/entities/SessionPeer" },
+      "description": "Per-controller peer signaling channel and independent permissions inside a multi-controller session."
+    },
+    "/sessions/{sessionId}/peers/{peerId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "Isolated ICE candidates belonging to a specific controller peer in a multi-controller session."
     },
     "/transfers/{transferId}": {
       "schema": { "$ref": "#/entities/FileTransferRecord" },

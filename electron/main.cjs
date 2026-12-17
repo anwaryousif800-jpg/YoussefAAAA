@@ -11,10 +11,319 @@
  *  3) WebRTC screen sharing (`desktopCapturer` & `getDisplayMedia`) and P2P file saving
  *     work reliably inside a sandboxed Electron renderer.
  */
-const { app, BrowserWindow, desktopCapturer, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, ipcMain, screen, session, shell } = require('electron');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+
+function createWin32InputBridge() {
+  if (process.platform !== 'win32') return null;
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+
+    const MOUSEINPUT = koffi.struct('GD_MOUSEINPUT', {
+      dx: 'long',
+      dy: 'long',
+      mouseData: 'uint32',
+      dwFlags: 'uint32',
+      time: 'uint32',
+      dwExtraInfo: 'uintptr',
+    });
+
+    const KEYBDINPUT = koffi.struct('GD_KEYBDINPUT', {
+      wVk: 'uint16',
+      wScan: 'uint16',
+      dwFlags: 'uint32',
+      time: 'uint32',
+      dwExtraInfo: 'uintptr',
+    });
+
+    const HARDWAREINPUT = koffi.struct('GD_HARDWAREINPUT', {
+      uMsg: 'uint32',
+      wParamL: 'uint16',
+      wParamH: 'uint16',
+    });
+
+    const INPUT_UNION = koffi.union('GD_INPUT_UNION', {
+      mi: MOUSEINPUT,
+      ki: KEYBDINPUT,
+      hi: HARDWAREINPUT,
+    });
+
+    const INPUT = koffi.struct('GD_INPUT', {
+      type: 'uint32',
+      u: INPUT_UNION,
+    });
+
+    const INPUT_SIZE = koffi.sizeof(INPUT);
+    const SendInput = user32.func('uint32 __stdcall SendInput(uint32 cInputs, GD_INPUT *pInputs, int cbSize)');
+    const GetSystemMetrics = user32.func('int __stdcall GetSystemMetrics(int nIndex)');
+
+    const INPUT_MOUSE = 0;
+    const INPUT_KEYBOARD = 1;
+    const MOUSEEVENTF_MOVE = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN = 0x0002;
+    const MOUSEEVENTF_LEFTUP = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN = 0x0008;
+    const MOUSEEVENTF_RIGHTUP = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP = 0x0040;
+    const MOUSEEVENTF_WHEEL = 0x0800;
+    const MOUSEEVENTF_HWHEEL = 0x1000;
+    const MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    const MOUSEEVENTF_ABSOLUTE = 0x8000;
+    const KEYEVENTF_EXTENDEDKEY = 0x0001;
+    const KEYEVENTF_KEYUP = 0x0002;
+    const KEYEVENTF_UNICODE = 0x0004;
+
+    const SPECIAL_VK = {
+      Backspace: 0x08,
+      Tab: 0x09,
+      Enter: 0x0d,
+      Shift: 0x10,
+      Control: 0x11,
+      Alt: 0x12,
+      Pause: 0x13,
+      CapsLock: 0x14,
+      Escape: 0x1b,
+      Esc: 0x1b,
+      ' ': 0x20,
+      Space: 0x20,
+      PageUp: 0x21,
+      PageDown: 0x22,
+      End: 0x23,
+      Home: 0x24,
+      ArrowLeft: 0x25,
+      ArrowUp: 0x26,
+      ArrowRight: 0x27,
+      ArrowDown: 0x28,
+      PrintScreen: 0x2c,
+      Insert: 0x2d,
+      Delete: 0x2e,
+      Meta: 0x5b,
+      OS: 0x5b,
+      F1: 0x70,
+      F2: 0x71,
+      F3: 0x72,
+      F4: 0x73,
+      F5: 0x74,
+      F6: 0x75,
+      F7: 0x76,
+      F8: 0x77,
+      F9: 0x78,
+      F10: 0x79,
+      F11: 0x7a,
+      F12: 0x7b,
+    };
+
+    const EXTENDED_VKS = new Set([
+      0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e, 0x5b,
+    ]);
+
+    const toAbsCoords = (normX, normY) => {
+      const clampedX = Math.max(0, Math.min(1, Number(normX)));
+      const clampedY = Math.max(0, Math.min(1, Number(normY)));
+      const primary = screen.getPrimaryDisplay();
+      const bounds = primary ? primary.bounds : { x: 0, y: 0, width: 1920, height: 1080 };
+      const targetPx = bounds.x + clampedX * bounds.width;
+      const targetPy = bounds.y + clampedY * bounds.height;
+      const vx = GetSystemMetrics(76) || 0;
+      const vy = GetSystemMetrics(77) || 0;
+      const vw = Math.max(1, GetSystemMetrics(78) || bounds.width);
+      const vh = Math.max(1, GetSystemMetrics(79) || bounds.height);
+      return {
+        absX: Math.max(0, Math.min(65535, Math.round(((targetPx - vx) / vw) * 65535))),
+        absY: Math.max(0, Math.min(65535, Math.round(((targetPy - vy) / vh) * 65535))),
+      };
+    };
+
+    const makeMouse = (dx, dy, mouseData, dwFlags) => ({
+      type: INPUT_MOUSE,
+      u: { mi: { dx, dy, mouseData: mouseData >>> 0, dwFlags, time: 0, dwExtraInfo: 0 } },
+    });
+
+    const makeKey = (wVk, wScan, dwFlags) => ({
+      type: INPUT_KEYBOARD,
+      u: { ki: { wVk, wScan, dwFlags, time: 0, dwExtraInfo: 0 } },
+    });
+
+    const sendBatch = (inputs) => {
+      if (!inputs.length) return true;
+      return SendInput(inputs.length, inputs, INPUT_SIZE) > 0;
+    };
+
+    const resolveVk = (keyName) => {
+      if (!keyName || typeof keyName !== 'string') return 0;
+      if (SPECIAL_VK[keyName]) return SPECIAL_VK[keyName];
+      if (keyName.length === 1) {
+        const upper = keyName.toUpperCase();
+        const code = upper.charCodeAt(0);
+        if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a)) {
+          return code;
+        }
+      }
+      return 0;
+    };
+
+    const sendKeyCombo = (vks) => {
+      const inputs = [];
+      for (const vk of vks) {
+        const ext = EXTENDED_VKS.has(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+        inputs.push(makeKey(vk, 0, ext));
+      }
+      for (let i = vks.length - 1; i >= 0; i--) {
+        const vk = vks[i];
+        const ext = EXTENDED_VKS.has(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+        inputs.push(makeKey(vk, 0, ext | KEYEVENTF_KEYUP));
+      }
+      return sendBatch(inputs);
+    };
+
+    const sendUnicodeText = (text) => {
+      const safe = String(text || '').slice(0, 500);
+      if (!safe) return false;
+      const inputs = [];
+      for (let i = 0; i < safe.length; i++) {
+        const unit = safe.charCodeAt(i);
+        inputs.push(makeKey(0, unit, KEYEVENTF_UNICODE));
+        inputs.push(makeKey(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+      }
+      return sendBatch(inputs);
+    };
+
+    return {
+      dispatch(payload) {
+        const moveFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        if (payload.type === 'move') {
+          const rx = Number(payload.x);
+          const ry = Number(payload.y);
+          if (!Number.isFinite(rx) || !Number.isFinite(ry)) return false;
+          const { absX, absY } = toAbsCoords(rx, ry);
+          return sendBatch([makeMouse(absX, absY, 0, moveFlags)]);
+        }
+
+        if (payload.type === 'mousedown' || payload.type === 'mouseup') {
+          const rx = Number(payload.x);
+          const ry = Number(payload.y);
+          if (!Number.isFinite(rx) || !Number.isFinite(ry)) return false;
+          const { absX, absY } = toAbsCoords(rx, ry);
+          const isRight = payload.button === 'right';
+          const isMiddle = payload.button === 'middle';
+          const btnFlag =
+            payload.type === 'mousedown'
+              ? isRight
+                ? MOUSEEVENTF_RIGHTDOWN
+                : isMiddle
+                  ? MOUSEEVENTF_MIDDLEDOWN
+                  : MOUSEEVENTF_LEFTDOWN
+              : isRight
+                ? MOUSEEVENTF_RIGHTUP
+                : isMiddle
+                  ? MOUSEEVENTF_MIDDLEUP
+                  : MOUSEEVENTF_LEFTUP;
+          return sendBatch([
+            makeMouse(absX, absY, 0, moveFlags),
+            makeMouse(absX, absY, 0, btnFlag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
+          ]);
+        }
+
+        if (payload.type === 'click') {
+          const rx = Number(payload.x);
+          const ry = Number(payload.y);
+          if (!Number.isFinite(rx) || !Number.isFinite(ry)) return false;
+          const { absX, absY } = toAbsCoords(rx, ry);
+          const absFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+          if (payload.button === 'right') {
+            return sendBatch([
+              makeMouse(absX, absY, 0, moveFlags),
+              makeMouse(absX, absY, 0, MOUSEEVENTF_RIGHTDOWN | absFlags),
+              makeMouse(absX, absY, 0, MOUSEEVENTF_RIGHTUP | absFlags),
+            ]);
+          }
+          const batch = [
+            makeMouse(absX, absY, 0, moveFlags),
+            makeMouse(absX, absY, 0, MOUSEEVENTF_LEFTDOWN | absFlags),
+            makeMouse(absX, absY, 0, MOUSEEVENTF_LEFTUP | absFlags),
+          ];
+          if (payload.button === 'double') {
+            batch.push(makeMouse(absX, absY, 0, MOUSEEVENTF_LEFTDOWN | absFlags));
+            batch.push(makeMouse(absX, absY, 0, MOUSEEVENTF_LEFTUP | absFlags));
+          }
+          return sendBatch(batch);
+        }
+
+        if (payload.type === 'scroll') {
+          const inputs = [];
+          if (Number.isFinite(Number(payload.x)) && Number.isFinite(Number(payload.y))) {
+            const { absX, absY } = toAbsCoords(Number(payload.x), Number(payload.y));
+            inputs.push(makeMouse(absX, absY, 0, moveFlags));
+          }
+          const dy = Math.max(-1200, Math.min(1200, Number(payload.deltaY) || 0));
+          const dx = Math.max(-1200, Math.min(1200, Number(payload.deltaX) || 0));
+          if (dy !== 0) {
+            inputs.push(makeMouse(0, 0, Math.round(-dy), MOUSEEVENTF_WHEEL));
+          }
+          if (dx !== 0) {
+            inputs.push(makeMouse(0, 0, Math.round(dx), MOUSEEVENTF_HWHEEL));
+          }
+          return inputs.length ? sendBatch(inputs) : false;
+        }
+
+        if (payload.type === 'text') {
+          return sendUnicodeText(payload.text);
+        }
+
+        if (payload.type === 'key') {
+          const keyStr = String(payload.key || '');
+          const hasModifier = Boolean(payload.ctrl || payload.alt || payload.meta);
+          if (!hasModifier && keyStr.length === 1 && keyStr !== ' ') {
+            return sendUnicodeText(keyStr);
+          }
+          const vk = resolveVk(keyStr);
+          if (!vk) {
+            return keyStr.length === 1 ? sendUnicodeText(keyStr) : false;
+          }
+          const vks = [];
+          if (payload.ctrl) vks.push(0x11);
+          if (payload.alt) vks.push(0x12);
+          if (payload.shift) vks.push(0x10);
+          if (payload.meta) vks.push(0x5b);
+          vks.push(vk);
+          return sendKeyCombo(vks);
+        }
+
+        if (payload.type === 'windows_shortcut') {
+          switch (payload.action) {
+            case 'win':
+              return sendKeyCombo([0x5b]);
+            case 'alt_tab':
+              return sendKeyCombo([0x12, 0x09]);
+            case 'copy':
+              return sendKeyCombo([0x11, 0x43]);
+            case 'paste':
+              return sendKeyCombo([0x11, 0x56]);
+            case 'esc':
+              return sendKeyCombo([0x1b]);
+            case 'task_manager':
+              return sendKeyCombo([0x11, 0x10, 0x1b]);
+            case 'show_desktop':
+              return sendKeyCombo([0x5b, 0x44]);
+            default:
+              return false;
+          }
+        }
+
+        return false;
+      },
+    };
+  } catch (err) {
+    console.warn('Win32 native SendInput unavailable, falling back to window input:', err?.message || err);
+    return null;
+  }
+}
+
+const win32Input = createWin32InputBridge();
 
 const MAX_SAVE_FILE_BYTES = 250 * 1024 * 1024; // 250 MB cap
 const PREFERRED_PORTS = [45871, 45872, 45873, 45874, 45875, 45876, 45877, 45878, 45879, 45880, 0];
@@ -349,12 +658,31 @@ ipcMain.handle('glassdesk:save-file', async (_event, fileName, arrayBuffer) => {
 });
 
 /**
- * Dispatches validated pointer/click input inside the GlassDesk window using Electron's
- * built-in sandboxed `webContents.sendInputEvent` (zero child-process / PowerShell spawning,
- * preventing Windows Defender / AMSI false-positive quarantines).
+ * Dispatches validated system-wide OS input on Windows using Win32 SendInput via koffi N-API
+ * (full AnyDesk-style desktop mouse, drag, wheel scroll, Unicode keyboard, and shortcuts)
+ * with graceful fallback to Electron window input when unavailable.
  */
+ipcMain.handle('glassdesk:get-control-status', async () => ({
+  systemWide: Boolean(win32Input),
+  platform: process.platform,
+}));
+
 ipcMain.handle('glassdesk:inject-input', async (_event, payload) => {
-  if (!mainWindow || mainWindow.isDestroyed() || !payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+
+  if (win32Input) {
+    try {
+      if (win32Input.dispatch(payload)) {
+        return true;
+      }
+    } catch (err) {
+      console.warn('Win32 SendInput dispatch error:', err);
+    }
+  }
+
+  if (!mainWindow || mainWindow.isDestroyed()) {
     return false;
   }
   try {

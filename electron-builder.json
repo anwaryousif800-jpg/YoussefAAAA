@@ -3,6 +3,9 @@
   "productName": "GlassDesk",
   "copyright": "Copyright (c) 2026 GlassDesk",
   "asar": true,
+  "asarUnpack": [
+    "node_modules/koffi/**/*"
+  ],
   "compression": "normal",
   "directories": {
     "output": "release"
@@ -11,7 +14,8 @@
     "dist/**/*",
     "electron/**/*",
     "firebase-applet-config.json",
-    "package.json"
+    "package.json",
+    "node_modules/koffi/**/*"
   ],
   "extraMetadata": {
     "main": "electron/main.cjs"

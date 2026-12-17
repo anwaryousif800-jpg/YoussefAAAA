@@ -1,4 +1,4 @@
-import type { PlatformType, RemoteControlEvent } from '../types/remote';
+import type { PlatformType, RemoteControlEvent, SystemControlStatus } from '../types/remote';
 
 export interface NativeBridgeAPI {
   runtime: 'capacitor-android' | 'electron-windows' | 'web';
@@ -88,8 +88,15 @@ declare global {
         GlassDeskRemote?: {
           startScreenCapture: () => Promise<{ granted: boolean; width?: number; height?: number }>;
           stopScreenCapture?: () => Promise<{ stopped: boolean }>;
-          injectEvent: (payload: Record<string, unknown>) => Promise<{ ok: boolean }>;
-          requestAccessibilityPermission: () => Promise<{ enabled: boolean }>;
+          getControlStatus?: () => Promise<{
+            systemWide: boolean;
+            needsAccessibility?: boolean;
+            accessibilityEnabled?: boolean;
+          }>;
+          injectEvent: (
+            payload: Record<string, unknown>,
+          ) => Promise<{ ok: boolean; systemWide?: boolean; needsAccessibility?: boolean }>;
+          requestAccessibilityPermission: () => Promise<{ enabled: boolean; opened?: boolean }>;
           addListener?: (
             eventName: 'screenFrame' | 'screenCaptureStopped',
             listenerFunc: (event: {
@@ -110,6 +117,7 @@ declare global {
     glassDeskElectron?: {
       platform: string;
       getPrimaryScreenSourceId: () => Promise<string | null>;
+      getControlStatus?: () => Promise<{ systemWide: boolean; platform: string }>;
       injectInput: (event: RemoteControlEvent) => Promise<boolean>;
       saveFileToDownloads: (fileName: string, buffer: ArrayBuffer) => Promise<boolean>;
     };
@@ -332,10 +340,58 @@ export async function captureLocalScreen(): Promise<MediaStream> {
   });
 }
 
+export async function getSystemControlStatus(): Promise<SystemControlStatus> {
+  if (typeof window !== 'undefined') {
+    if (window.glassDeskElectron?.getControlStatus) {
+      try {
+        const res = await window.glassDeskElectron.getControlStatus();
+        return {
+          systemWide: Boolean(res?.systemWide),
+          platform: 'windows',
+          needsAccessibility: false,
+        };
+      } catch {
+        return { systemWide: false, platform: 'windows', needsAccessibility: false };
+      }
+    }
+    if (window.Capacitor?.Plugins?.GlassDeskRemote?.getControlStatus) {
+      try {
+        const res = await window.Capacitor.Plugins.GlassDeskRemote.getControlStatus();
+        const enabled = Boolean(res?.systemWide ?? res?.accessibilityEnabled);
+        return {
+          systemWide: enabled,
+          platform: 'android',
+          needsAccessibility: !enabled,
+        };
+      } catch {
+        return { systemWide: false, platform: 'android', needsAccessibility: true };
+      }
+    }
+  }
+  return {
+    systemWide: false,
+    platform: detectPlatform(),
+    needsAccessibility: false,
+  };
+}
+
+export async function requestAndroidAccessibility(): Promise<boolean> {
+  const plugin = window.Capacitor?.Plugins?.GlassDeskRemote;
+  if (!plugin?.requestAccessibilityPermission) return false;
+  try {
+    const res = await plugin.requestAccessibilityPermission();
+    return Boolean(res?.enabled);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Dispatches incoming remote control input events to native Electron/Capacitor hooks when available.
  */
 export async function dispatchNativeControlEvent(event: RemoteControlEvent): Promise<boolean> {
+  if (event.type === 'controllers_sync') return false;
+
   if (window.glassDeskElectron) {
     return window.glassDeskElectron.injectInput(event);
   }

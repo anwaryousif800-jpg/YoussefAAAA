@@ -106,10 +106,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [devices, platformFilter, searchQuery]);
 
-  const waitingOwnSessions = useMemo(() => {
+  const joinableOwnSessions = useMemo(() => {
     const cutoffMs = Date.now() - 45 * 60 * 1000;
     return activeSessions.filter((s) => {
-      if (s.status !== 'waiting' || s.hostDeviceId === localDevice.deviceId) return false;
+      if (s.status === 'ended' || s.hostDeviceId === localDevice.deviceId) return false;
       const createdMs = s.createdAt?.toMillis?.();
       return !createdMs || createdMs >= cutoffMs;
     });
@@ -343,17 +343,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   أجهزتك الجاهزة للاتصال الفوري
                 </h3>
                 <span className="text-xs text-slate-400 font-mono-tabular">
-                  {waitingOwnSessions.length} متاح الآن
+                  {joinableOwnSessions.length} متاح الآن
                 </span>
               </div>
 
-              {waitingOwnSessions.length === 0 ? (
+              {joinableOwnSessions.length === 0 ? (
                 <p className="text-xs text-slate-400 leading-relaxed py-2">
-                  افتح GlassDesk على جهازك الآخر (ويندوز أو أندرويد) بنفس حساب Google واضغط «مشاركة شاشة هذا الجهاز»، وسيظهر هنا فوراً للاتصال بضغطة واحدة بدون كتابة رمز.
+                  افتح GlassDesk على جهازك الآخر (ويندوز أو أندرويد) بنفس حساب Google واضغط «مشاركة شاشة هذا الجهاز»، وسيظهر هنا فوراً للاتصال بضغطة واحدة بدون كتابة رمز حتى مع وجود أجهزة أخرى متصلة.
                 </p>
               ) : (
                 <div className="divide-y divide-white/10">
-                  {waitingOwnSessions.map((sess) => (
+                  {joinableOwnSessions.map((sess) => (
                     <div
                       key={sess.sessionId}
                       className="py-3 flex items-center justify-between gap-3"
@@ -367,6 +367,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <span className="font-mono-tabular">{sess.sessionId}</span>
                           <span aria-hidden="true">·</span>
                           <span>{PLATFORM_LABELS[sess.hostPlatform]}</span>
+                          {sess.status === 'connected' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-300">جلسة نشطة (تقبل أجهزة إضافية)</span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <button
@@ -463,8 +469,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <tbody className="divide-y divide-white/10 text-sm">
                 {filteredDevices.map((dev) => {
                   const isCurrent = dev.deviceId === localDevice.deviceId;
-                  const matchingWaiting = activeSessions.find(
-                    (s) => s.hostDeviceId === dev.deviceId && s.status === 'waiting',
+                  const matchingJoinable = activeSessions.find(
+                    (s) => s.hostDeviceId === dev.deviceId && s.status !== 'ended',
                   );
                   return (
                     <tr
@@ -504,10 +510,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </td>
                       <td className="py-3.5 text-left whitespace-nowrap">
                         <div className="inline-flex items-center gap-2">
-                          {matchingWaiting && !isCurrent && (
+                          {matchingJoinable && !isCurrent && (
                             <button
                               type="button"
-                              onClick={() => void onJoinSession(matchingWaiting.sessionId)}
+                              onClick={() => void onJoinSession(matchingJoinable.sessionId)}
                               className="px-3 py-1.5 rounded-lg bg-sky-400/20 hover:bg-sky-400/30 text-sky-200 text-xs font-medium min-h-[36px] cursor-pointer"
                             >
                               اتصال

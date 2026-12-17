@@ -35,16 +35,22 @@ import {
   type AppReleaseInfo,
   type BroadcastNotification,
 } from './lib/updateManager';
-import { captureLocalScreen } from './lib/nativeBridge';
+import {
+  captureLocalScreen,
+  getSystemControlStatus,
+  requestAndroidAccessibility,
+} from './lib/nativeBridge';
 import { GlassDeskSessionEngine } from './lib/webrtcSession';
 import { installGlobalObservability, recordObservabilityEvent } from './lib/observability';
 import { idempotencyGuard, rateLimiter } from './lib/rateLimiter';
 import type {
   ActiveFileTransfer,
+  ConnectedControllerInfo,
   PlatformType,
   RemoteControlEvent,
   RemotePointerVisual,
   SharedFileItem,
+  SystemControlStatus,
 } from './types/remote';
 
 type AppTab = 'dashboard' | 'session' | 'files' | 'build' | 'readiness';
@@ -70,7 +76,16 @@ const GlassDeskShell: React.FC = () => {
   const [peerPlatform, setPeerPlatform] = useState<PlatformType | undefined>(undefined);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [remotePointer, setRemotePointer] = useState<RemotePointerVisual | null>(null);
+  const [remotePointers, setRemotePointers] = useState<RemotePointerVisual[]>([]);
+  const [connectedControllers, setConnectedControllers] = useState<ConnectedControllerInfo[]>([]);
+  const [viewerPermissions, setViewerPermissions] = useState<{
+    allowMouse: boolean;
+    allowKeyboard: boolean;
+    allowFiles: boolean;
+  }>({ allowMouse: true, allowKeyboard: true, allowFiles: true });
+  const [systemControlStatus, setSystemControlStatus] = useState<SystemControlStatus | undefined>(
+    undefined,
+  );
   const [allowControl, setAllowControl] = useState(true);
   const [allowFiles, setAllowFiles] = useState(true);
   const [localSharedFiles, setLocalSharedFiles] = useState<SharedFileItem[]>([]);
@@ -92,6 +107,13 @@ const GlassDeskShell: React.FC = () => {
   useEffect(() => {
     installGlobalObservability();
 
+    const refreshControlStatus = () => {
+      void getSystemControlStatus().then((st) => setSystemControlStatus(st));
+    };
+    refreshControlStatus();
+    const onFocus = () => refreshControlStatus();
+    window.addEventListener('focus', onFocus);
+
     // Inside Android APK: sync configured GitHub repo to native WorkManager and prompt permissions on first launch
     const updater = window.Capacitor?.Plugins?.GlassDeskUpdater;
     if (updater) {
@@ -111,6 +133,10 @@ const GlassDeskShell: React.FC = () => {
           .catch(() => {});
       }
     }
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   const latestRelease: AppReleaseInfo | null = (() => {
@@ -214,28 +240,22 @@ const GlassDeskShell: React.FC = () => {
           setActiveSessionCode(null);
           setLocalStream(null);
           setRemoteStream(null);
+          setRemotePointers([]);
+          setConnectedControllers([]);
           void setLocalDeviceStatusRef.current('online');
         }
       },
       onRemoteStream: (stream) => {
         setRemoteStream(stream);
       },
-      onControlEventReceived: (event) => {
-        if (event.type === 'move' || event.type === 'click') {
-          setRemotePointer({
-            x: event.x,
-            y: event.y,
-            kind:
-              event.type === 'move'
-                ? 'move'
-                : event.button === 'right'
-                  ? 'right'
-                  : event.button === 'double'
-                    ? 'double'
-                    : 'click',
-            timestamp: Date.now(),
-          });
-        }
+      onPointersChange: (pointers) => {
+        setRemotePointers(pointers);
+      },
+      onControllersChange: (controllers) => {
+        setConnectedControllers(controllers);
+      },
+      onViewerPermissionsChange: (perms) => {
+        setViewerPermissions(perms);
       },
       onRemoteSharedFiles: (files) => {
         setRemoteSharedFiles(files);
@@ -250,7 +270,7 @@ const GlassDeskShell: React.FC = () => {
         });
       },
       onTransferCompleted: (meta) => {
-        void logCompletedTransferRef.current(meta);
+        void logCompletedTransferRef.current(meta).catch(() => {});
       },
       onPeerInfoChange: (name, platform) => {
         setPeerDeviceName(name);
@@ -424,6 +444,26 @@ const GlassDeskShell: React.FC = () => {
     engineRef.current?.requestPullFile(fileId);
   }, []);
 
+  const handleUpdateControllerPermissions = useCallback(
+    async (
+      peerId: string,
+      perms: { allowMouse?: boolean; allowKeyboard?: boolean; allowFiles?: boolean },
+    ) => {
+      await engineRef.current?.updateControllerPermissions(peerId, perms);
+    },
+    [],
+  );
+
+  const handleDisconnectController = useCallback(async (peerId: string) => {
+    await engineRef.current?.disconnectController(peerId);
+  }, []);
+
+  const handleRequestAccessibility = useCallback(async () => {
+    await requestAndroidAccessibility();
+    const st = await getSystemControlStatus();
+    setSystemControlStatus(st);
+  }, []);
+
   const navItems: { id: AppTab; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: 'الرئيسية', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'session', label: 'الجلسة الحية', icon: <MonitorPlay className="w-5 h-5" /> },
@@ -569,11 +609,17 @@ const GlassDeskShell: React.FC = () => {
                 peerPlatform={peerPlatform}
                 localStream={localStream}
                 remoteStream={remoteStream}
-                remotePointer={remotePointer}
+                remotePointers={remotePointers}
+                connectedControllers={connectedControllers}
+                viewerPermissions={viewerPermissions}
+                systemControlStatus={systemControlStatus}
                 localSharedFiles={localSharedFiles}
                 remoteSharedFiles={remoteSharedFiles}
                 activeTransfers={activeTransfers}
                 onSendControl={handleSendControl}
+                onUpdateControllerPermissions={handleUpdateControllerPermissions}
+                onDisconnectController={handleDisconnectController}
+                onRequestAccessibility={handleRequestAccessibility}
                 onSelectLocalSharedFiles={handleSelectLocalSharedFiles}
                 onPushFile={handlePushFile}
                 onPullRemoteFile={handlePullRemoteFile}

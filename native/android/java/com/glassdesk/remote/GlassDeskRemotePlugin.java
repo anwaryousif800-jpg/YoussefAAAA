@@ -110,25 +110,100 @@ public class GlassDeskRemotePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    private double dragStartX = -1.0;
+    private double dragStartY = -1.0;
+
+    @PluginMethod
+    public void getControlStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("accessibilityEnabled", GlassDeskAccessibilityService.isConnected());
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void injectEvent(PluginCall call) {
         String type = call.getString("type", "");
-        Double x = call.getDouble("x", 0.5);
-        Double y = call.getDouble("y", 0.5);
-        boolean valid = type != null
-                && !type.isEmpty()
-                && x != null && !x.isNaN() && x >= 0.0 && x <= 1.0
-                && y != null && !y.isNaN() && y >= 0.0 && y <= 1.0;
+        GlassDeskAccessibilityService service = GlassDeskAccessibilityService.getInstance();
+        if (service == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("needsAccessibility", true);
+            call.resolve(ret);
+            return;
+        }
+
+        boolean ok = false;
+        Double xObj = call.getDouble("x", 0.5);
+        Double yObj = call.getDouble("y", 0.5);
+        double x = xObj != null && !xObj.isNaN() ? Math.max(0.0, Math.min(1.0, xObj)) : 0.5;
+        double y = yObj != null && !yObj.isNaN() ? Math.max(0.0, Math.min(1.0, yObj)) : 0.5;
+
+        if ("click".equals(type)) {
+            String button = call.getString("button", "left");
+            if ("right".equals(button)) {
+                ok = service.performLongPress(x, y);
+            } else {
+                ok = service.performTap(x, y, "double".equals(button));
+            }
+        } else if ("mousedown".equals(type)) {
+            dragStartX = x;
+            dragStartY = y;
+            ok = true;
+        } else if ("mouseup".equals(type)) {
+            if (dragStartX >= 0.0 && dragStartY >= 0.0) {
+                double dist = Math.hypot(x - dragStartX, y - dragStartY);
+                if (dist > 0.025) {
+                    ok = service.performSwipe(dragStartX, dragStartY, x, y, 220L);
+                } else {
+                    ok = service.performTap(x, y, false);
+                }
+            }
+            dragStartX = -1.0;
+            dragStartY = -1.0;
+        } else if ("scroll".equals(type)) {
+            Double dyObj = call.getDouble("deltaY", 0.0);
+            Double dxObj = call.getDouble("deltaX", 0.0);
+            double dy = dyObj != null && !dyObj.isNaN() ? dyObj : 0.0;
+            double dx = dxObj != null && !dxObj.isNaN() ? dxObj : 0.0;
+            double swipeY = Math.max(0.15, Math.min(0.85, y - Math.max(-0.32, Math.min(0.32, dy / 1000.0))));
+            double swipeX = Math.max(0.15, Math.min(0.85, x - Math.max(-0.32, Math.min(0.32, dx / 1000.0))));
+            ok = service.performSwipe(x, y, swipeX, swipeY, 180L);
+        } else if ("android_nav".equals(type)) {
+            String action = call.getString("action", "");
+            ok = service.performGlobalNav(action);
+        } else if ("text".equals(type)) {
+            String text = call.getString("text", "");
+            ok = service.injectTextOrKey(text, null);
+        } else if ("key".equals(type)) {
+            String key = call.getString("key", "");
+            ok = service.injectTextOrKey(null, key);
+        } else if ("move".equals(type)) {
+            ok = true;
+        }
 
         JSObject ret = new JSObject();
-        ret.put("ok", valid);
+        ret.put("ok", ok);
+        ret.put("systemWide", true);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void requestAccessibilityPermission(PluginCall call) {
+        boolean enabled = GlassDeskAccessibilityService.isConnected();
+        boolean openedSettings = false;
+        if (!enabled) {
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                openedSettings = true;
+            } catch (Exception ignored) {
+                openedSettings = false;
+            }
+        }
         JSObject ret = new JSObject();
-        ret.put("enabled", false);
+        ret.put("enabled", enabled);
+        ret.put("openedSettings", openedSettings);
         call.resolve(ret);
     }
 

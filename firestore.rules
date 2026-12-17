@@ -101,6 +101,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSessionPeer(data, sessionId, peerId) {
+      return data.keys().hasAll([
+          'peerId', 'sessionId', 'hostUid', 'viewerUid', 'viewerDeviceId',
+          'viewerDeviceName', 'viewerPlatform', 'cursorColor', 'status',
+          'offerSdp', 'answerSdp', 'allowMouse', 'allowKeyboard', 'allowFiles',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'peerId', 'sessionId', 'hostUid', 'viewerUid', 'viewerDeviceId',
+          'viewerDeviceName', 'viewerPlatform', 'cursorColor', 'status',
+          'offerSdp', 'answerSdp', 'allowMouse', 'allowKeyboard', 'allowFiles',
+          'createdAt', 'updatedAt'
+        ])
+        && data.peerId is string && data.peerId.size() >= 6 && data.peerId.size() <= 64 && data.peerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.peerId == peerId
+        && data.sessionId is string && data.sessionId.size() >= 6 && data.sessionId.size() <= 64 && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sessionId == sessionId
+        && data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 && data.hostUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.viewerUid is string && data.viewerUid.size() >= 1 && data.viewerUid.size() <= 128 && data.viewerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.viewerDeviceId is string && data.viewerDeviceId.size() >= 1 && data.viewerDeviceId.size() <= 64 && data.viewerDeviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.viewerDeviceName is string && data.viewerDeviceName.size() >= 1 && data.viewerDeviceName.size() <= 80
+        && data.viewerPlatform is string && data.viewerPlatform in ['android', 'windows', 'web']
+        && data.cursorColor is string && data.cursorColor.size() == 7 && data.cursorColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.status is string && data.status in ['requesting', 'offering', 'answering', 'connected', 'ended']
+        && data.offerSdp is string && data.offerSdp.size() <= 65000
+        && data.answerSdp is string && data.answerSdp.size() <= 65000
+        && data.allowMouse is bool
+        && data.allowKeyboard is bool
+        && data.allowFiles is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidIceCandidate(data) {
       return data.keys().hasAll(['senderUid', 'role', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
         && data.keys().hasOnly(['senderUid', 'role', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
@@ -257,7 +290,7 @@ service cloud.firestore {
           resource == null
           || existing().hostUid == request.auth.uid
           || existing().viewerUid == request.auth.uid
-          || existing().status == 'waiting'
+          || existing().status != 'ended'
         );
       allow list: if isSignedIn()
         && (
@@ -365,6 +398,124 @@ service cloud.firestore {
           && isValidId(candidateId)
           && exists(/databases/$(database)/documents/sessions/$(sessionId))
           && get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid;
+      }
+
+      // 6c. Subcollection: /sessions/{sessionId}/peers/{peerId} (Multi-Controller Per-Device Signaling)
+      match /peers/{peerId} {
+        allow get: if isSignedIn()
+          && isValidId(sessionId)
+          && isValidId(peerId)
+          && (
+            resource == null
+            || existing().hostUid == request.auth.uid
+            || existing().viewerUid == request.auth.uid
+          );
+        allow list: if isSignedIn()
+          && isValidId(sessionId)
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && (
+            get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid == request.auth.uid
+            || existing().viewerUid == request.auth.uid
+          );
+        allow create: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(peerId)
+          && isValidSessionPeer(incoming(), sessionId, peerId)
+          && incoming().viewerUid == request.auth.uid
+          && incoming().status == 'requesting'
+          && incoming().offerSdp == ''
+          && incoming().answerSdp == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status != 'ended'
+          && incoming().hostUid == get(/databases/$(database)/documents/sessions/$(sessionId)).data.hostUid;
+        allow update: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(peerId)
+          && isValidSessionPeer(incoming(), sessionId, peerId)
+          && existing().status != 'ended'
+          && incoming().peerId == existing().peerId
+          && incoming().sessionId == existing().sessionId
+          && incoming().hostUid == existing().hostUid
+          && incoming().viewerUid == existing().viewerUid
+          && incoming().viewerDeviceId == existing().viewerDeviceId
+          && incoming().viewerDeviceName == existing().viewerDeviceName
+          && incoming().viewerPlatform == existing().viewerPlatform
+          && incoming().cursorColor == existing().cursorColor
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Host sends Offer SDP or updates per-controller Mouse/Keyboard/File permissions
+            (
+              existing().hostUid == request.auth.uid
+              && incoming().status in ['requesting', 'offering', 'answering', 'connected']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'offerSdp', 'allowMouse', 'allowKeyboard', 'allowFiles', 'status', 'updatedAt'
+              ])
+            ) ||
+            // Action 2: Viewer publishes Answer SDP or marks connected
+            (
+              existing().viewerUid == request.auth.uid
+              && incoming().status in ['answering', 'connected']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'updatedAt'])
+            ) ||
+            // Action 3: Host or Viewer ends this specific controller peer
+            (
+              (existing().hostUid == request.auth.uid || existing().viewerUid == request.auth.uid)
+              && incoming().status == 'ended'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(sessionId)
+          && isValidId(peerId)
+          && existing().hostUid == request.auth.uid;
+
+        // 6d. Subcollection: /sessions/{sessionId}/peers/{peerId}/candidates/{candidateId}
+        match /candidates/{candidateId} {
+          allow get: if isSignedIn()
+            && isValidId(sessionId)
+            && isValidId(peerId)
+            && isValidId(candidateId)
+            && exists(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId))
+            && (
+              get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.hostUid == request.auth.uid
+              || get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.viewerUid == request.auth.uid
+            );
+          allow list: if isSignedIn()
+            && isValidId(sessionId)
+            && isValidId(peerId)
+            && exists(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId))
+            && (
+              get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.hostUid == request.auth.uid
+              || get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.viewerUid == request.auth.uid
+            );
+          allow create: if isVerifiedUser()
+            && isValidId(sessionId)
+            && isValidId(peerId)
+            && isValidId(candidateId)
+            && isValidIceCandidate(incoming())
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId))
+            && get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.status != 'ended'
+            && (
+              (
+                incoming().role == 'host'
+                && get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.hostUid == request.auth.uid
+              ) || (
+                incoming().role == 'viewer'
+                && get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.viewerUid == request.auth.uid
+              )
+            );
+          allow update: if false;
+          allow delete: if isVerifiedUser()
+            && isValidId(sessionId)
+            && isValidId(peerId)
+            && isValidId(candidateId)
+            && exists(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId))
+            && get(/databases/$(database)/documents/sessions/$(sessionId)/peers/$(peerId)).data.hostUid == request.auth.uid;
+        }
       }
     }
 

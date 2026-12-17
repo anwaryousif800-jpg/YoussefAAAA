@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BatteryCharging, Bell, CheckCircle2, PackageCheck, ShieldCheck, X } from 'lucide-react';
+import { BatteryCharging, Bell, CheckCircle2, MousePointer2, PackageCheck, ShieldCheck, X } from 'lucide-react';
 
 interface PermissionsState {
   notificationsGranted: boolean;
   installPackagesGranted: boolean;
   batteryOptimizationIgnored: boolean;
+  accessibilityEnabled: boolean;
 }
 
 interface AndroidPermissionsModalProps {
@@ -22,18 +23,29 @@ export const AndroidPermissionsModal: React.FC<AndroidPermissionsModalProps> = (
     notificationsGranted: false,
     installPackagesGranted: false,
     batteryOptimizationIgnored: false,
+    accessibilityEnabled: false,
   });
 
   const refreshStatus = useCallback(async () => {
     const plugin = window.Capacitor?.Plugins?.GlassDeskUpdater;
-    if (!plugin?.getPermissionsStatus) return;
+    const remotePlugin = window.Capacitor?.Plugins?.GlassDeskRemote;
     try {
+      let accEnabled = false;
+      if (remotePlugin?.getControlStatus) {
+        const ctrl = await remotePlugin.getControlStatus().catch(() => ({ accessibilityEnabled: false }));
+        accEnabled = Boolean(ctrl?.accessibilityEnabled);
+      }
+      if (!plugin?.getPermissionsStatus) {
+        setStatus((prev) => ({ ...prev, accessibilityEnabled: accEnabled }));
+        return;
+      }
       const res = await plugin.getPermissionsStatus();
       const notifGranted = Boolean(res.notificationsGranted);
       setStatus({
         notificationsGranted: notifGranted,
         installPackagesGranted: Boolean(res.installPackagesGranted),
         batteryOptimizationIgnored: Boolean(res.batteryOptimizationIgnored),
+        accessibilityEnabled: accEnabled,
       });
       if (notifGranted) {
         void plugin.startRealtimeNotifications?.().catch(() => {});
@@ -65,7 +77,8 @@ export const AndroidPermissionsModal: React.FC<AndroidPermissionsModalProps> = (
   const allGranted =
     status.notificationsGranted &&
     status.installPackagesGranted &&
-    status.batteryOptimizationIgnored;
+    status.batteryOptimizationIgnored &&
+    status.accessibilityEnabled;
 
   const handleRequestNotifications = async () => {
     await window.Capacitor?.Plugins?.GlassDeskUpdater?.requestNotificationPermission?.();
@@ -78,6 +91,10 @@ export const AndroidPermissionsModal: React.FC<AndroidPermissionsModalProps> = (
 
   const handleRequestBattery = async () => {
     await window.Capacitor?.Plugins?.GlassDeskUpdater?.requestBatteryOptimizationExemption?.();
+  };
+
+  const handleRequestAccessibility = async () => {
+    await window.Capacitor?.Plugins?.GlassDeskRemote?.requestAccessibilityPermission?.();
   };
 
   const handleFinish = () => {
@@ -201,6 +218,35 @@ export const AndroidPermissionsModal: React.FC<AndroidPermissionsModalProps> = (
                 type="button"
                 onClick={() => void handleRequestBattery()}
                 className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs min-h-[42px] shrink-0 cursor-pointer"
+              >
+                تفعيل
+              </button>
+            )}
+          </div>
+
+          {/* 4. System-wide Remote Control (AccessibilityService) */}
+          <div className="py-4 flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <MousePointer2 className="w-5 h-5 text-sky-300 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-white">
+                  إذن التحكم الكامل في نظام الهاتف (إمكانية الوصول)
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  يتيح للأجهزة الأخرى اللمس والتمرير والكتابة والتنقل داخل جميع تطبيقات الهاتف مثل AnyDesk.
+                </p>
+              </div>
+            </div>
+            {status.accessibilityEnabled ? (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-300 shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>مفعّل</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleRequestAccessibility()}
+                className="px-4 py-2 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-xs min-h-[42px] shrink-0 cursor-pointer"
               >
                 تفعيل
               </button>
