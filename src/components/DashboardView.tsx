@@ -11,6 +11,7 @@ import {
   Smartphone,
   Trash2,
   Wifi,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { PlatformType } from '../types/remote';
@@ -28,6 +29,7 @@ interface DashboardViewProps {
   onOpenActiveSession: () => void;
   busyAction: boolean;
   errorBanner: string | null;
+  onDismissError?: () => void;
 }
 
 const PLATFORM_LABELS: Record<PlatformType, string> = {
@@ -55,6 +57,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenActiveSession,
   busyAction,
   errorBanner,
+  onDismissError,
 }) => {
   const { localDevice, devices, devicesLoading, activeSessions, renameDevice, removeDevice } = useAuth();
 
@@ -122,9 +125,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {errorBanner && (
         <div
           role="alert"
-          className="glass-panel rounded-2xl border-rose-400/30 bg-rose-500/15 px-5 py-3.5 text-sm text-rose-100"
+          className="glass-panel rounded-2xl border-rose-400/30 bg-rose-500/15 px-5 py-3.5 text-sm text-rose-100 flex items-center justify-between gap-3"
         >
-          {errorBanner}
+          <span>{errorBanner}</span>
+          {onDismissError && (
+            <button
+              type="button"
+              onClick={onDismissError}
+              className="p-1.5 rounded-lg text-rose-200 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+              aria-label="إغلاق التنبيه"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       )}
 

@@ -93,16 +93,12 @@ jobs:
           path: dist/
           retention-days: 14
 
-  deploy-github-pages:
-    name: Deploy Web & Installable Desktop PWA to GitHub Pages
+  build-github-pages:
+    name: Build Web & PWA for GitHub Pages
     needs: compute-version
     runs-on: ubuntu-latest
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+    outputs:
+      mode: ${{ steps.pages_state.outputs.mode }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -163,18 +159,29 @@ jobs:
 
       - name: Setup GitHub Pages
         if: steps.pages_state.outputs.mode == 'workflow'
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload GitHub Pages artifact
         if: steps.pages_state.outputs.mode == 'workflow'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
-          path: ./dist
+          path: dist
 
+  deploy-github-pages:
+    name: Deploy Web & Installable Desktop PWA to GitHub Pages
+    needs: build-github-pages
+    if: needs.build-github-pages.outputs.mode == 'workflow'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        if: steps.pages_state.outputs.mode == 'workflow'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   build-android-apk:
     name: Build Consistently Signed In-Place Updatable Android APK

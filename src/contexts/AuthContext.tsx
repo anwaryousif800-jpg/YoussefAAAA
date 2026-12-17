@@ -85,6 +85,7 @@ interface AuthContextValue {
   renameDevice: (deviceId: string, newName: string) => Promise<void>;
   removeDevice: (deviceId: string) => Promise<void>;
   setLocalDeviceStatus: (status: 'online' | 'busy' | 'offline') => Promise<void>;
+  ensureLocalDeviceRegistered: () => Promise<void>;
   logCompletedTransfer: (entry: {
     sessionId: string;
     fileName: string;
@@ -183,7 +184,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+        recordObservabilityEvent({
+          source: 'firestore',
+          severity: 'warn',
+          error: err,
+          context: `bootstrapUser:${uid}`,
+        });
       }
 
       // 2. Register or update local /devices/{deviceId}
@@ -192,10 +198,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const existingDev = await getDoc(devRef);
         if (!existingDev.exists()) {
+          const safeDevName =
+            sanitizeString(localDeviceName || 'جهاز GlassDesk', BLUEPRINT_LIMITS.DEVICE_NAME_MAX) ||
+            'جهاز GlassDesk';
           await setDoc(devRef, {
             deviceId: devId,
             ownerUid: uid,
-            name: sanitizeString(localDeviceName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX),
+            name: safeDevName,
             platform,
             pairingCode: localIdentity.pairingCode,
             status: 'online',
@@ -675,6 +684,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const ensureLocalDeviceRegistered = useCallback(async () => {
+    const liveUser = auth.currentUser;
+    if (!liveUser || !user || liveUser.uid !== user.uid) {
+      throw new Error('انتهت جلسة تسجيل الدخول. أعد تسجيل الدخول بحساب Google ثم حاول مجدداً.');
+    }
+    const devId = sanitizeId(localIdentity.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX);
+    const devRef = doc(db, 'devices', devId);
+    try {
+      const existingDev = await getDoc(devRef);
+      if (!existingDev.exists()) {
+        const safeDevName =
+          sanitizeString(localDeviceName || 'جهاز GlassDesk', BLUEPRINT_LIMITS.DEVICE_NAME_MAX) ||
+          'جهاز GlassDesk';
+        await setDoc(devRef, {
+          deviceId: devId,
+          ownerUid: liveUser.uid,
+          name: safeDevName,
+          platform,
+          pairingCode: localIdentity.pairingCode,
+          status: 'online',
+          screenResolution: sanitizeString(screenResolution, BLUEPRINT_LIMITS.SCREEN_RES_MAX),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `devices/${devId}`);
+    }
+  }, [user, localIdentity.deviceId, localIdentity.pairingCode, localDeviceName, platform, screenResolution]);
+
   const setLocalDeviceStatus = useCallback(
     async (status: 'online' | 'busy' | 'offline') => {
       const liveUser = auth.currentUser;
@@ -775,6 +814,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     renameDevice,
     removeDevice,
     setLocalDeviceStatus,
+    ensureLocalDeviceRegistered,
     logCompletedTransfer,
     deleteTransferLog,
     deleteErrorLog,

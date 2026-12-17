@@ -46,6 +46,18 @@ export function sanitizeUserError(error: unknown, explicitRef?: string): Sanitiz
   }
 
   if (
+    lower.includes('unauthenticated') ||
+    lower.includes('user-token-expired') ||
+    lower.includes('auth/network-request-failed')
+  ) {
+    return {
+      refCode,
+      category: 'auth',
+      userMessage: 'انتهت جلسة تسجيل الدخول أو تعذر التحقق من الحساب. أعد تسجيل الدخول بحساب Google ثم حاول مجدداً.',
+    };
+  }
+
+  if (
     lower.includes('permission-denied') ||
     lower.includes('insufficient permissions') ||
     lower.includes('missing or insufficient')
@@ -53,7 +65,18 @@ export function sanitizeUserError(error: unknown, explicitRef?: string): Sanitiz
     return {
       refCode,
       category: 'permission',
-      userMessage: 'لا تملك صلاحية تنفيذ هذا الإجراء. تأكد من تسجيل الدخول بحسابك الصحيح.',
+      userMessage: 'لا تملك صلاحية تنفيذ هذا الإجراء. تأكد من تسجيل الدخول بحسابك الصحيح وبريد Google المُفعّل.',
+    };
+  }
+
+  if (
+    lower.includes('failed-precondition') ||
+    lower.includes('not-found')
+  ) {
+    return {
+      refCode,
+      category: 'webrtc',
+      userMessage: 'الجلسة غير متاحة أو انتهت صلاحيتها. أنشئ رمز جلسة جديد من الجهاز المضيف.',
     };
   }
 
@@ -80,7 +103,8 @@ export function sanitizeUserError(error: unknown, explicitRef?: string): Sanitiz
     lower.includes('offline') ||
     lower.includes('network') ||
     lower.includes('failed to fetch') ||
-    lower.includes('unavailable')
+    lower.includes('unavailable') ||
+    lower.includes('deadline-exceeded')
   ) {
     return {
       refCode,
@@ -103,18 +127,35 @@ export function sanitizeUserError(error: unknown, explicitRef?: string): Sanitiz
   }
 
   // Allow explicitly crafted Arabic user messages that contain no internal symbols/paths
+  const hasTechnicalPath =
+    /\/(databases|documents|src|node_modules|sessions|devices|users|transfers|errorLogs)\//i.test(raw) ||
+    /firebase\.ts|webrtcSession\.ts/i.test(raw);
+
   const looksLikeSafeArabicMessage =
     /[\u0600-\u06FF]/.test(raw) &&
     !raw.includes('{') &&
     !raw.includes('at ') &&
-    !raw.includes('/') &&
-    raw.length <= 220;
+    !hasTechnicalPath &&
+    raw.length <= 240;
 
   if (looksLikeSafeArabicMessage) {
     return {
       refCode,
       category: 'validation',
       userMessage: raw,
+    };
+  }
+
+  if (
+    lower.includes('rtc') ||
+    lower.includes('ice') ||
+    lower.includes('sdp') ||
+    lower.includes('peerconnection')
+  ) {
+    return {
+      refCode,
+      category: 'webrtc',
+      userMessage: 'تعذر تأسيس اتصال مباشر (WebRTC) بين الجهازين. تأكد من استقرار الشبكة ثم أعد المحاولة.',
     };
   }
 

@@ -5,6 +5,10 @@ import path from 'node:path';
 import { IdempotencyGuard, SlidingWindowRateLimiter } from '../src/lib/rateLimiter.ts';
 import { sanitizeUserError } from '../src/lib/errorSanitizer.ts';
 import {
+  classifyPeerConnectionState,
+  LocalIceCandidateBuffer,
+} from '../src/lib/webrtcSession.ts';
+import {
   BACKUP_SCHEMA_VERSION,
   computePayloadChecksum,
   verifyBackupJson,
@@ -76,6 +80,40 @@ test('Error sanitizer hides raw Firestore paths, SQL, and stack traces from user
   assert.equal(sanitized.userMessage.includes('databases'), false);
   assert.equal(sanitized.userMessage.includes('firebase.ts'), false);
   assert.equal(sanitized.userMessage.includes('abc123'), false);
+
+  const chromeEdgeMsg = sanitizeUserError(
+    new Error('مشاركة الشاشة تتطلب متصفح Chrome/Edge حديث على الكمبيوتر.'),
+  );
+  assert.equal(chromeEdgeMsg.userMessage.includes('Chrome/Edge'), true);
+});
+
+test('LocalIceCandidateBuffer queues early ICE candidates until Firestore session doc is ready and flushes in order', () => {
+  const buffer = new LocalIceCandidateBuffer();
+  const delivered: string[] = [];
+
+  buffer.enqueueOrDeliver({ candidate: 'cand-1' }, (c) => delivered.push(c.candidate || ''));
+  buffer.enqueueOrDeliver({ candidate: 'cand-2' }, (c) => delivered.push(c.candidate || ''));
+  assert.equal(delivered.length, 0, 'Early candidates must wait until session doc is written');
+  assert.equal(buffer.isReady(), false);
+
+  const flushedCount = buffer.markReadyAndFlush((c) => delivered.push(c.candidate || ''));
+  assert.equal(flushedCount, 2);
+  assert.equal(buffer.isReady(), true);
+  assert.deepEqual(delivered, ['cand-1', 'cand-2']);
+
+  buffer.enqueueOrDeliver({ candidate: 'cand-3' }, (c) => delivered.push(c.candidate || ''));
+  assert.deepEqual(delivered, ['cand-1', 'cand-2', 'cand-3']);
+
+  buffer.reset();
+  assert.equal(buffer.isReady(), false);
+});
+
+test('classifyPeerConnectionState treats transient disconnected state as recoverable instead of immediately ending session', () => {
+  assert.equal(classifyPeerConnectionState('connected'), 'connected');
+  assert.equal(classifyPeerConnectionState('disconnected'), 'recover');
+  assert.equal(classifyPeerConnectionState('failed'), 'failed');
+  assert.equal(classifyPeerConnectionState('closed'), 'closed');
+  assert.equal(classifyPeerConnectionState('connecting'), 'ignore');
 });
 
 test('Database backup checksum detects tampering and validates intact backups', async () => {
@@ -335,8 +373,11 @@ test('Android project configurator patches Manifest, Gradle WorkManager & Play A
   assert.ok(ciCdYml.includes('AZURE_CODE_SIGNING_ACCOUNT_NAME'));
   assert.ok(ciCdYml.includes('SIGNPATH_API_TOKEN'));
   assert.ok(ciCdYml.includes('electron-builder-store.json'));
+  assert.ok(ciCdYml.includes('build-github-pages:'));
   assert.ok(ciCdYml.includes('deploy-github-pages:'));
-  assert.ok(ciCdYml.includes('actions/deploy-pages@v4'));
+  assert.ok(ciCdYml.includes('actions/configure-pages@v6'));
+  assert.ok(ciCdYml.includes('actions/upload-pages-artifact@v5'));
+  assert.ok(ciCdYml.includes('actions/deploy-pages@v5'));
   assert.ok(ciCdYml.includes('VITE_BASE_PATH: /${{ github.event.repository.name }}/'));
 
   const manifest = JSON.parse(

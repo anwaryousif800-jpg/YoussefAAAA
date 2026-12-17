@@ -33,8 +33,59 @@ const RTC_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
   ],
+  iceCandidatePoolSize: 4,
 };
+
+/**
+ * Buffers local ICE candidates until the Firestore /sessions/{sessionId} document
+ * is written/updated with the participant UID so Firestore Rules never reject early candidates.
+ */
+export class LocalIceCandidateBuffer {
+  private ready = false;
+  private queue: RTCIceCandidateInit[] = [];
+
+  public isReady(): boolean {
+    return this.ready;
+  }
+
+  public enqueueOrDeliver(
+    candidate: RTCIceCandidateInit,
+    deliver: (cand: RTCIceCandidateInit) => void,
+  ): void {
+    if (!this.ready) {
+      this.queue.push(candidate);
+      return;
+    }
+    deliver(candidate);
+  }
+
+  public markReadyAndFlush(deliver: (cand: RTCIceCandidateInit) => void): number {
+    this.ready = true;
+    const drained = this.queue.splice(0, this.queue.length);
+    for (const item of drained) {
+      deliver(item);
+    }
+    return drained.length;
+  }
+
+  public reset(): void {
+    this.ready = false;
+    this.queue = [];
+  }
+}
+
+export function classifyPeerConnectionState(
+  state: RTCPeerConnectionState | undefined,
+): 'connected' | 'recover' | 'failed' | 'closed' | 'ignore' {
+  if (state === 'connected') return 'connected';
+  if (state === 'disconnected') return 'recover';
+  if (state === 'failed') return 'failed';
+  if (state === 'closed') return 'closed';
+  return 'ignore';
+}
 
 const FILE_CHUNK_SIZE = 48 * 1024; // 48KB safe across WebRTC SCTP mobile/desktop stacks
 const MAX_RECEIVE_FILE_BYTES = 250 * 1024 * 1024; // 250MB in-memory cap to prevent OOM DoS
@@ -88,6 +139,10 @@ export class GlassDeskSessionEngine {
   private processedCandidates = new Set<string>();
   private remoteDescriptionSet = false;
   private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
+  private localIceBuffer = new LocalIceCandidateBuffer();
+  private disconnectRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private handshakeTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopping = false;
 
   private role: 'host' | 'viewer' | null = null;
   private sessionId: string | null = null;
@@ -214,13 +269,17 @@ export class GlassDeskSessionEngine {
     });
     await this.pc.setLocalDescription(offer);
 
+    const safeHostName =
+      sanitizeString(params.deviceName || 'جهاز GlassDesk', BLUEPRINT_LIMITS.DEVICE_NAME_MAX) ||
+      'جهاز GlassDesk';
+
     const sessionRef = doc(db, 'sessions', sessionId);
     try {
       await setDoc(sessionRef, {
         sessionId,
         hostUid: params.uid,
         hostDeviceId: sanitizeId(params.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX),
-        hostDeviceName: sanitizeString(params.deviceName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX),
+        hostDeviceName: safeHostName,
         hostPlatform: params.platform,
         viewerUid: '',
         viewerDeviceId: '',
@@ -234,9 +293,13 @@ export class GlassDeskSessionEngine {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      await this.stopSession(false);
       handleFirestoreError(err, OperationType.CREATE, `sessions/${sessionId}`);
     }
 
+    this.localIceBuffer.markReadyAndFlush((cand) => {
+      this.publishLocalIceCandidate(cand);
+    });
     this.callbacks.onStatusChange('waiting');
     this.listenToSessionAndCandidates(sessionId, 'host');
     return sessionId;
@@ -253,7 +316,7 @@ export class GlassDeskSessionEngine {
   }): Promise<RemoteSessionRecord> {
     await this.stopSession(false);
 
-    const normalizedId = sanitizeId(params.sessionId.toUpperCase(), BLUEPRINT_LIMITS.SESSION_ID_MAX);
+    const normalizedId = sanitizeId(params.sessionId.trim().toUpperCase(), BLUEPRINT_LIMITS.SESSION_ID_MAX);
     const sessionRef = doc(db, 'sessions', normalizedId);
 
     let snap;
@@ -273,6 +336,9 @@ export class GlassDeskSessionEngine {
     }
     if (data.status !== 'waiting') {
       throw new Error('هذه الجلسة متصلة بجهاز آخر حالياً.');
+    }
+    if (!data.offerSdp) {
+      throw new Error('الجلسة لم تكتمل تهيئتها بعد. انتظر ثانية ثم أعد المحاولة.');
     }
 
     this.role = 'viewer';
@@ -302,22 +368,74 @@ export class GlassDeskSessionEngine {
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
 
+    const safeViewerName =
+      sanitizeString(params.deviceName || 'جهاز GlassDesk', BLUEPRINT_LIMITS.DEVICE_NAME_MAX) ||
+      'جهاز GlassDesk';
+
     try {
       await updateDoc(sessionRef, {
         viewerUid: params.uid,
         viewerDeviceId: sanitizeId(params.deviceId, BLUEPRINT_LIMITS.DEVICE_ID_MAX),
-        viewerDeviceName: sanitizeString(params.deviceName, BLUEPRINT_LIMITS.DEVICE_NAME_MAX),
+        viewerDeviceName: safeViewerName,
         status: 'connecting',
         answerSdp: sanitizeString(answer.sdp || '', BLUEPRINT_LIMITS.SDP_MAX),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      await this.stopSession(false);
       handleFirestoreError(err, OperationType.UPDATE, `sessions/${normalizedId}`);
     }
 
+    this.localIceBuffer.markReadyAndFlush((cand) => {
+      this.publishLocalIceCandidate(cand);
+    });
     this.callbacks.onStatusChange('connecting');
+    this.armHandshakeTimeout();
     this.listenToSessionAndCandidates(normalizedId, 'viewer');
     return data;
+  }
+
+  private publishLocalIceCandidate(candidate: RTCIceCandidateInit): void {
+    if (!this.sessionId || !this.myUid || !this.role || !candidate.candidate) return;
+    const candId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const candRef = doc(db, 'sessions', this.sessionId, 'candidates', candId);
+
+    void setDoc(candRef, {
+      senderUid: this.myUid,
+      role: this.role,
+      candidate: sanitizeString(candidate.candidate, BLUEPRINT_LIMITS.CANDIDATE_MAX),
+      sdpMid: sanitizeString(candidate.sdpMid || '0', 64),
+      sdpMLineIndex: candidate.sdpMLineIndex ?? 0,
+      createdAt: serverTimestamp(),
+    }).catch((err) => {
+      console.warn('ICE candidate write skipped:', err);
+    });
+  }
+
+  private clearConnectionTimers(): void {
+    if (this.disconnectRecoveryTimer !== null) {
+      clearTimeout(this.disconnectRecoveryTimer);
+      this.disconnectRecoveryTimer = null;
+    }
+    if (this.handshakeTimeoutTimer !== null) {
+      clearTimeout(this.handshakeTimeoutTimer);
+      this.handshakeTimeoutTimer = null;
+    }
+  }
+
+  private armHandshakeTimeout(): void {
+    if (this.handshakeTimeoutTimer !== null) {
+      clearTimeout(this.handshakeTimeoutTimer);
+    }
+    this.handshakeTimeoutTimer = setTimeout(() => {
+      if (!this.pc || !this.sessionId) return;
+      if (this.pc.connectionState !== 'connected') {
+        this.callbacks.onError(
+          'تعذر إتمام الاتصال المباشر بين الجهازين. تأكد من استقرار الإنترنت أو إيقاف VPN ثم أعد المحاولة.',
+        );
+        void this.stopSession(true);
+      }
+    }, 25_000);
   }
 
   private wirePeerConnectionEvents(): void {
@@ -328,31 +446,32 @@ export class GlassDeskSessionEngine {
       const candStr = event.candidate.candidate;
       if (!candStr) return;
 
-      const candId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const candRef = doc(db, 'sessions', this.sessionId, 'candidates', candId);
+      const candInit: RTCIceCandidateInit =
+        typeof event.candidate.toJSON === 'function'
+          ? event.candidate.toJSON()
+          : {
+              candidate: candStr,
+              sdpMid: event.candidate.sdpMid ?? '0',
+              sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+            };
 
-      void setDoc(candRef, {
-        senderUid: this.myUid,
-        role: this.role,
-        candidate: sanitizeString(candStr, BLUEPRINT_LIMITS.CANDIDATE_MAX),
-        sdpMid: sanitizeString(event.candidate.sdpMid || '0', 64),
-        sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
-        createdAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('ICE candidate write skipped:', err);
+      this.localIceBuffer.enqueueOrDeliver(candInit, (cand) => {
+        this.publishLocalIceCandidate(cand);
       });
     };
 
     this.pc.ontrack = (event) => {
-      const [remoteStream] = event.streams;
+      const remoteStream =
+        event.streams[0] ?? (event.track ? new MediaStream([event.track]) : null);
       if (remoteStream) {
         this.callbacks.onRemoteStream(remoteStream);
       }
     };
 
     this.pc.onconnectionstatechange = () => {
-      const state = this.pc?.connectionState;
-      if (state === 'connected') {
+      const action = classifyPeerConnectionState(this.pc?.connectionState);
+      if (action === 'connected') {
+        this.clearConnectionTimers();
         this.callbacks.onStatusChange('connected');
         if (this.sessionId && this.role === 'host') {
           void updateDoc(doc(db, 'sessions', this.sessionId), {
@@ -360,8 +479,38 @@ export class GlassDeskSessionEngine {
             updatedAt: serverTimestamp(),
           }).catch(() => {});
         }
-      } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
-        this.callbacks.onStatusChange('ended');
+      } else if (action === 'recover') {
+        if (this.role === 'host' && typeof this.pc?.restartIce === 'function') {
+          try {
+            this.pc.restartIce();
+          } catch {
+            // ignore
+          }
+        }
+        if (this.disconnectRecoveryTimer === null) {
+          this.disconnectRecoveryTimer = setTimeout(() => {
+            this.disconnectRecoveryTimer = null;
+            if (this.pc && this.pc.connectionState !== 'connected' && this.sessionId) {
+              this.callbacks.onError(
+                'انقطع الاتصال المباشر بين الجهازين. تحقق من الإنترنت ثم أعد المحاولة.',
+              );
+              void this.stopSession(true);
+            }
+          }, 10_000);
+        }
+      } else if (action === 'failed') {
+        this.clearConnectionTimers();
+        if (this.sessionId && !this.stopping) {
+          this.callbacks.onError(
+            'تعذر إنشاء اتصال مباشر (P2P) بين الجهازين. تأكد من استقرار الشبكة أو إيقاف VPN ثم أعد المحاولة.',
+          );
+          void this.stopSession(true);
+        }
+      } else if (action === 'closed') {
+        this.clearConnectionTimers();
+        if (!this.stopping) {
+          this.callbacks.onStatusChange('ended');
+        }
       }
     };
   }
@@ -389,6 +538,7 @@ export class GlassDeskSessionEngine {
           if (data.answerSdp && !this.remoteDescriptionSet && this.pc) {
             this.remoteDescriptionSet = true;
             this.callbacks.onStatusChange('connecting');
+            this.armHandshakeTimeout();
             void this.pc
               .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: data.answerSdp }))
               .then(() => this.flushPendingCandidates())
@@ -399,7 +549,11 @@ export class GlassDeskSessionEngine {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, `sessions/${sessionId}`);
+        if (!this.sessionId || this.stopping) return;
+        console.warn('Session listener error:', error);
+        this.callbacks.onError(
+          error instanceof Error ? error.message : 'تعذر مزامنة حالة الجلسة مع الخادم.',
+        );
       },
     );
 
@@ -433,7 +587,8 @@ export class GlassDeskSessionEngine {
         });
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, `sessions/${sessionId}/candidates`);
+        if (!this.sessionId || this.stopping) return;
+        console.warn('Candidates listener error:', error);
       },
     );
   }
@@ -696,68 +851,77 @@ export class GlassDeskSessionEngine {
   }
 
   public async stopSession(notifyFirestore = true): Promise<void> {
-    const activeId = this.sessionId;
-    this.sessionId = null;
-    this.role = null;
-    this.remoteDescriptionSet = false;
-    this.pendingRemoteCandidates = [];
-    this.processedCandidates.clear();
-    this.receivingFile = null;
+    if (this.stopping) return;
+    this.stopping = true;
 
-    if (this.sessionUnsub) {
-      this.sessionUnsub();
-      this.sessionUnsub = null;
-    }
-    if (this.candidatesUnsub) {
-      this.candidatesUnsub();
-      this.candidatesUnsub = null;
-    }
+    try {
+      this.clearConnectionTimers();
+      const activeId = this.sessionId;
+      this.sessionId = null;
+      this.role = null;
+      this.remoteDescriptionSet = false;
+      this.pendingRemoteCandidates = [];
+      this.localIceBuffer.reset();
+      this.processedCandidates.clear();
+      this.receivingFile = null;
 
-    if (this.controlChannel) {
-      try {
-        this.controlChannel.close();
-      } catch {
-        // ignore
+      if (this.sessionUnsub) {
+        this.sessionUnsub();
+        this.sessionUnsub = null;
       }
-      this.controlChannel = null;
-    }
-
-    if (this.fileChannel) {
-      try {
-        this.fileChannel.close();
-      } catch {
-        // ignore
+      if (this.candidatesUnsub) {
+        this.candidatesUnsub();
+        this.candidatesUnsub = null;
       }
-      this.fileChannel = null;
-    }
 
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((t) => t.stop());
-      this.localStream = null;
-    }
-
-    if (this.pc) {
-      try {
-        this.pc.close();
-      } catch {
-        // ignore
+      if (this.controlChannel) {
+        try {
+          this.controlChannel.close();
+        } catch {
+          // ignore
+        }
+        this.controlChannel = null;
       }
-      this.pc = null;
-    }
 
-    this.callbacks.onRemoteStream(null);
-    this.callbacks.onRemoteSharedFiles([]);
-    this.callbacks.onStatusChange('idle');
-
-    if (notifyFirestore && activeId) {
-      try {
-        await updateDoc(doc(db, 'sessions', activeId), {
-          status: 'ended',
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Session may already be ended
+      if (this.fileChannel) {
+        try {
+          this.fileChannel.close();
+        } catch {
+          // ignore
+        }
+        this.fileChannel = null;
       }
+
+      if (this.localStream) {
+        this.localStream.getTracks().forEach((t) => t.stop());
+        this.localStream = null;
+      }
+
+      if (this.pc) {
+        try {
+          this.pc.close();
+        } catch {
+          // ignore
+        }
+        this.pc = null;
+      }
+
+      this.callbacks.onRemoteStream(null);
+      this.callbacks.onRemoteSharedFiles([]);
+      this.callbacks.onStatusChange('idle');
+
+      if (notifyFirestore && activeId) {
+        try {
+          await updateDoc(doc(db, 'sessions', activeId), {
+            status: 'ended',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Session may already be ended
+        }
+      }
+    } finally {
+      this.stopping = false;
     }
   }
 }

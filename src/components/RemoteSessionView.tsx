@@ -14,6 +14,7 @@ import {
   Send,
   Square,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   ActiveFileTransfer,
@@ -41,6 +42,8 @@ interface RemoteSessionViewProps {
   onPullRemoteFile: (fileId: string) => void;
   onEndSession: () => Promise<void>;
   onBackToHome: () => void;
+  errorBanner?: string | null;
+  onDismissError?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -69,6 +72,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   onPullRemoteFile,
   onEndSession,
   onBackToHome,
+  errorBanner,
+  onDismissError,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -180,27 +185,50 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }
   };
 
-  if (status === 'idle' || status === 'ended' || !role) {
-    return (
-      <div className="glass-panel rounded-3xl p-8 md:p-12 text-center space-y-4 max-w-2xl mx-auto">
-        <h2 className="font-display text-2xl font-bold text-white">لا توجد جلسة نشطة حالياً</h2>
-        <p className="text-sm text-slate-300 leading-relaxed">
-          ابدأ بمشاركة شاشة هذا الجهاز أو أدخل رمز الجلسة من الصفحة الرئيسية لبدء التحكم عن بُعد وسحب الملفات.
-        </p>
+  const errorAlert = errorBanner ? (
+    <div
+      role="alert"
+      className="glass-panel rounded-2xl border-rose-400/30 bg-rose-500/15 px-5 py-3.5 text-sm text-rose-100 flex items-center justify-between gap-3 text-right"
+    >
+      <span>{errorBanner}</span>
+      {onDismissError && (
         <button
           type="button"
-          onClick={onBackToHome}
-          className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-sm transition-colors min-h-[46px] cursor-pointer"
+          onClick={onDismissError}
+          className="p-1.5 rounded-lg text-rose-200 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+          aria-label="إغلاق التنبيه"
         >
-          <span>العودة للوحة الاتصال</span>
-          <ArrowLeft className="w-4 h-4" />
+          <X className="w-4 h-4" />
         </button>
+      )}
+    </div>
+  ) : null;
+
+  if (status === 'idle' || status === 'ended' || !role) {
+    return (
+      <div className="space-y-4 max-w-2xl mx-auto">
+        {errorAlert}
+        <div className="glass-panel rounded-3xl p-8 md:p-12 text-center space-y-4">
+          <h2 className="font-display text-2xl font-bold text-white">لا توجد جلسة نشطة حالياً</h2>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            ابدأ بمشاركة شاشة هذا الجهاز أو أدخل رمز الجلسة من الصفحة الرئيسية لبدء التحكم عن بُعد وسحب الملفات.
+          </p>
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-2xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold text-sm transition-colors min-h-[46px] cursor-pointer"
+          >
+            <span>العودة للوحة الاتصال</span>
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div ref={stageRef} className="space-y-4">
+      {errorAlert}
       {/* Compact Session Control Header */}
       <div className="glass-panel rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">

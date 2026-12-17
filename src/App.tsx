@@ -56,6 +56,7 @@ const GlassDeskShell: React.FC = () => {
     signOutUser,
     localDevice,
     setLocalDeviceStatus,
+    ensureLocalDeviceRegistered,
     logCompletedTransfer,
   } = useAuth();
 
@@ -206,6 +207,7 @@ const GlassDeskShell: React.FC = () => {
         if (!mounted) return;
         setSessionStatus(nextStatus);
         if (nextStatus === 'connected') {
+          setErrorBanner(null);
           void setLocalDeviceStatusRef.current('busy');
         } else if (nextStatus === 'idle' || nextStatus === 'ended') {
           setSessionRole(null);
@@ -296,20 +298,28 @@ const GlassDeskShell: React.FC = () => {
       await idempotencyGuard.run(
         'host_session_start',
         async () => {
+          // Capture screen directly inside user gesture first so browser getDisplayMedia activation is preserved
           const stream = await captureLocalScreen();
-          setLocalStream(stream);
-          const code = await engineRef.current!.startHosting({
-            uid: user.uid,
-            deviceId: localDevice.deviceId,
-            deviceName: localDevice.name,
-            platform: localDevice.platform,
-            stream,
-            allowControl,
-            allowFiles,
-          });
-          setSessionRole('host');
-          setActiveSessionCode(code);
-          setActiveTab('session');
+          try {
+            await ensureLocalDeviceRegistered();
+            setLocalStream(stream);
+            const code = await engineRef.current!.startHosting({
+              uid: user.uid,
+              deviceId: localDevice.deviceId,
+              deviceName: localDevice.name,
+              platform: localDevice.platform,
+              stream,
+              allowControl,
+              allowFiles,
+            });
+            setSessionRole('host');
+            setActiveSessionCode(code);
+            setActiveTab('session');
+          } catch (innerErr) {
+            stream.getTracks().forEach((t) => t.stop());
+            setLocalStream(null);
+            throw innerErr;
+          }
         },
         2000,
       );
@@ -324,7 +334,7 @@ const GlassDeskShell: React.FC = () => {
     } finally {
       setBusyAction(false);
     }
-  }, [user, localDevice, allowControl, allowFiles]);
+  }, [user, localDevice, allowControl, allowFiles, ensureLocalDeviceRegistered]);
 
   const handleJoinSession = useCallback(
     async (sessionCode: string) => {
@@ -546,6 +556,7 @@ const GlassDeskShell: React.FC = () => {
                 onOpenActiveSession={() => setActiveTab('session')}
                 busyAction={busyAction}
                 errorBanner={errorBanner}
+                onDismissError={() => setErrorBanner(null)}
               />
             )}
 
@@ -568,6 +579,8 @@ const GlassDeskShell: React.FC = () => {
                 onPullRemoteFile={handlePullRemoteFile}
                 onEndSession={handleEndSession}
                 onBackToHome={() => setActiveTab('dashboard')}
+                errorBanner={errorBanner}
+                onDismissError={() => setErrorBanner(null)}
               />
             )}
 
